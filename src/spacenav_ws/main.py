@@ -65,7 +65,7 @@ async def get_info():
 
 @app.get("/")
 def homepage():
-    """Serve the interactive SpaceMouse tuning UI and live event stream."""
+    """Serve the interactive SpaceMouse tuning UI."""
     return HTMLResponse(
         content=UI_FILE.read_text(encoding="utf-8"),
         status_code=200,

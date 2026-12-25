@@ -34,6 +34,22 @@ TUNABLE_FIELDS = (
     "fps",
     "button_mappings",
 )
+ENV_VAR_MAP: dict[str, str] = {
+    "SPACENAV_SENSITIVITY": "sensitivity",
+    "SPACENAV_ROT_SENSITIVITY": "rot_sensitivity",
+    "SPACENAV_ROT_PER_AXIS": "rot_per_axis",
+    "SPACENAV_PITCH_SENSITIVITY": "pitch_sensitivity",
+    "SPACENAV_YAW_SENSITIVITY": "yaw_sensitivity",
+    "SPACENAV_ROLL_SENSITIVITY": "roll_sensitivity",
+    "SPACENAV_PAN_SENSITIVITY": "pan_sensitivity",
+    "SPACENAV_PAN_PER_AXIS": "pan_per_axis",
+    "SPACENAV_PAN_X_SENSITIVITY": "pan_x_sensitivity",
+    "SPACENAV_PAN_Y_SENSITIVITY": "pan_y_sensitivity",
+    "SPACENAV_ZOOM_SENSITIVITY": "zoom_sensitivity",
+    "SPACENAV_DEADZONE": "deadzone",
+    "SPACENAV_EXPONENT": "exponent",
+    "SPACENAV_FPS": "fps",
+}
 
 
 def get_config_path() -> Path:
@@ -123,27 +139,15 @@ class ControllerConfig:
         return target
 
     @classmethod
+    def _env_overrides(cls) -> dict[str, str]:
+        """Collect all explicitly set SPACENAV_* environment variable overrides."""
+        return {field: val for env_var, field in ENV_VAR_MAP.items() if (val := os.getenv(env_var)) is not None}
+
+    @classmethod
     def from_env(cls) -> "ControllerConfig":
         """Build a ControllerConfig from defaults overlaid with SPACENAV_* environment variables."""
         cfg = cls()
-        env_map = {
-            "SPACENAV_SENSITIVITY": "sensitivity",
-            "SPACENAV_ROT_SENSITIVITY": "rot_sensitivity",
-            "SPACENAV_ROT_PER_AXIS": "rot_per_axis",
-            "SPACENAV_PITCH_SENSITIVITY": "pitch_sensitivity",
-            "SPACENAV_YAW_SENSITIVITY": "yaw_sensitivity",
-            "SPACENAV_ROLL_SENSITIVITY": "roll_sensitivity",
-            "SPACENAV_PAN_SENSITIVITY": "pan_sensitivity",
-            "SPACENAV_PAN_PER_AXIS": "pan_per_axis",
-            "SPACENAV_PAN_X_SENSITIVITY": "pan_x_sensitivity",
-            "SPACENAV_PAN_Y_SENSITIVITY": "pan_y_sensitivity",
-            "SPACENAV_ZOOM_SENSITIVITY": "zoom_sensitivity",
-            "SPACENAV_DEADZONE": "deadzone",
-            "SPACENAV_EXPONENT": "exponent",
-            "SPACENAV_FPS": "fps",
-        }
-        overrides = {field: os.getenv(env_var) for env_var, field in env_map.items() if os.getenv(env_var) is not None}
-        cfg.update(overrides)
+        cfg.update(cls._env_overrides())
         return cfg
 
     @classmethod
@@ -159,26 +163,7 @@ class ControllerConfig:
             except (OSError, ValueError) as exc:
                 logging.warning("Ignoring invalid config file %s: %s", target, exc)
 
-        env_cfg = cls.from_env()
-        env_map = {
-            "SPACENAV_SENSITIVITY": "sensitivity",
-            "SPACENAV_ROT_SENSITIVITY": "rot_sensitivity",
-            "SPACENAV_ROT_PER_AXIS": "rot_per_axis",
-            "SPACENAV_PITCH_SENSITIVITY": "pitch_sensitivity",
-            "SPACENAV_YAW_SENSITIVITY": "yaw_sensitivity",
-            "SPACENAV_ROLL_SENSITIVITY": "roll_sensitivity",
-            "SPACENAV_PAN_SENSITIVITY": "pan_sensitivity",
-            "SPACENAV_PAN_PER_AXIS": "pan_per_axis",
-            "SPACENAV_PAN_X_SENSITIVITY": "pan_x_sensitivity",
-            "SPACENAV_PAN_Y_SENSITIVITY": "pan_y_sensitivity",
-            "SPACENAV_ZOOM_SENSITIVITY": "zoom_sensitivity",
-            "SPACENAV_DEADZONE": "deadzone",
-            "SPACENAV_EXPONENT": "exponent",
-            "SPACENAV_FPS": "fps",
-        }
-        for env_var, field in env_map.items():
-            if os.getenv(env_var) is not None:
-                setattr(cfg, field, getattr(env_cfg, field))
+        cfg.update(cls._env_overrides())
         return cfg
 
 
@@ -379,7 +364,7 @@ class Controller:
             if self.client_metadata.get("name") not in ["Onshape", "WebThreeJS Sample"]:
                 continue
 
-            # Handle any button presses (fit view)
+            # Handle any queued hardware button presses
             while not self._button_queue.empty():
                 btn = self._button_queue.get_nowait()
                 if self._in_motion:
@@ -673,7 +658,7 @@ async def create_mouse_controller(
     # The first call after the prefixes must be 'create mouse'
     assert isinstance(msg, Call)
     assert msg.proc_uri == "3dx_rpc:create" and msg.args[0] == "3dconnexion:3dmouse"
-    mouse = Mouse3d()  # There is really no point to this lol
+    mouse = Mouse3d()
     logging.info(f'Created 3d mouse "{mouse.id}" for version {msg.args[1]}')
     await wamp_state_handler.wamp.send_message(CallResult(msg.call_id, {"connexion": mouse.id}))
 
