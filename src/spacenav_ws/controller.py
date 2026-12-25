@@ -89,13 +89,14 @@ class Controller:
     def __init__(
         self,
         reader: asyncio.StreamReader,
-        _: Mouse3d,
+        mouse: Mouse3d,
         wamp_state_handler: WampSession,
         client_metadata: dict,
         config: ControllerConfig | None = None,
     ):
         """Initialize the controller, register WAMP handlers, and prepare motion state."""
         self.id = "controller0"
+        self.mouse = mouse
         self.client_metadata = client_metadata
         self.reader = reader
         self.wamp_state_handler = wamp_state_handler
@@ -112,6 +113,7 @@ class Controller:
         self._last_motion_time: float = 0.0
         self._button_queue: asyncio.Queue[ButtonEvent] = asyncio.Queue()
         self._unsupported_props: set[str] = set()
+        self._reader_closed = asyncio.Event()
 
         # Active motion-gesture state (fetched once on motion start, integrated locally at 60 Hz)
         self._in_motion: bool = False
@@ -193,6 +195,7 @@ class Controller:
                 mouse_event = await self.reader.readexactly(32)
             except asyncio.IncompleteReadError:
                 logging.warning("spacenavd socket closed")
+                self._reader_closed.set()
                 return
             nums = struct.unpack("iiiiiiii", mouse_event)
             event = from_message(list(nums))
@@ -227,7 +230,7 @@ class Controller:
         loop = asyncio.get_running_loop()
         last_tick = loop.time()
 
-        while True:
+        while not self._reader_closed.is_set():
             await asyncio.sleep(frame_dt)
             now = loop.time()
             dt = min(now - last_tick, 0.05)
@@ -258,6 +261,9 @@ class Controller:
                 await self._begin_motion()
 
             await self._step_motion(shaped, dt)
+
+        if self._in_motion:
+            await self._end_motion()
 
     @staticmethod
     def _extents_center_and_diag(extents: list[float]) -> tuple[np.ndarray, float]:

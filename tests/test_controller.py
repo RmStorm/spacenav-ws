@@ -7,6 +7,7 @@ import pytest
 
 from spacenav_ws.controller import Controller, ControllerConfig, Mouse3d, orthonormalize, shape_axis
 from spacenav_ws.spacenav import ButtonEvent, MotionEvent, from_message
+from spacenav_ws.wamp import CallError, CallResult, Prefix, WampProtocol, WampSession
 
 
 class MockWamp:
@@ -289,5 +290,70 @@ def test_button_triggers_only_on_press():
 
         affine_writes = [v for k, v in sess.writes if k == "view.affine"]
         assert len(affine_writes) == 1
+
+    asyncio.run(run())
+
+
+def test_reader_eof_ends_motion_and_exits_cleanly():
+    async def run():
+        sess = MockSession()
+        ctrl, reader = _make_controller(sess)
+        task = asyncio.create_task(ctrl.start_mouse_event_stream())
+
+        reader.feed_data(_pack_motion(x=100))
+        await asyncio.sleep(0.03)
+        reader.feed_eof()
+
+        await asyncio.wait_for(task, timeout=0.5)
+        motion_writes = [v for k, v in sess.writes if k == "motion"]
+        assert motion_writes == [True, False]
+
+    asyncio.run(run())
+
+
+def test_wamp_resolve_curie_and_full_uri():
+    proto = WampProtocol(None)  # type: ignore[arg-type]
+    asyncio.run(proto.handle_prefix(Prefix("3dx_rpc", "wss://127.51.68.120/3dconnexion#")))
+    assert proto.resolve("3dx_rpc:update") == "wss://127.51.68.120/3dconnexion#update"
+    assert proto.resolve("wss://127.51.68.120/3dconnexion#update") == "wss://127.51.68.120/3dconnexion#update"
+    assert proto.resolve("plain_uri") == "plain_uri"
+
+
+def test_wamp_session_rpc_registration_and_cancellation_cleanup():
+    class FakeWS:
+        def __init__(self, session_ref: list[WampSession]):
+            self.session_ref = session_ref
+            self.auto_reply = False
+
+        async def send_json(self, data: list[Any]):
+            if self.auto_reply:
+                # Immediately resolve during send_json to verify no race condition
+                call_id = data[2][1]
+                await self.session_ref[0].handle_callresult(CallResult(call_id, "ok"))
+
+    async def run():
+        ref: list[WampSession] = []
+        ws = FakeWS(ref)
+        session = WampSession(ws)  # type: ignore[arg-type]
+        ref.append(session)
+
+        # Immediate reply during send_json must succeed
+        ws.auto_reply = True
+        assert await session.client_rpc("topic", "self:read", "prop") == "ok"
+        assert session.in_flight_rpcs == {}
+
+        # Cancelled RPC must not leak in_flight_rpcs
+        ws.auto_reply = False
+        rpc_task = asyncio.create_task(session.client_rpc("topic", "self:read", "prop"))
+        await asyncio.sleep(0.01)
+        assert len(session.in_flight_rpcs) == 1
+        rpc_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await rpc_task
+        assert session.in_flight_rpcs == {}
+
+        # Unknown call IDs must not raise
+        await session.handle_callresult(CallResult("unknown", None))
+        await session.handle_callerror(CallError("unknown", "err", "desc"))
 
     asyncio.run(run())
