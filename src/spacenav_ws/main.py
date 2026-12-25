@@ -6,12 +6,12 @@ from pathlib import Path
 
 import typer
 import uvicorn
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, HTMLResponse
 from rich.logging import RichHandler
 
-from spacenav_ws.controller import create_mouse_controller
+from spacenav_ws.controller import ControllerConfig, create_mouse_controller
 from spacenav_ws.spacenav import from_message, get_async_spacenav_socket_reader
 from spacenav_ws.wamp import WampSession
 
@@ -36,7 +36,7 @@ app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", 
 @app.get("/3dconnexion/nlproxy")
 async def get_info():
     """HTTP info endpoint for the 3Dconnexion client. Returns which port the WAMP bridge will use and its version."""
-    return {"port": 8181, "version": "1.4.8.21486"}
+    return {"port": int(os.getenv("SPACENAV_PORT", "8181")), "version": "1.4.8.21486"}
 
 
 @app.get("/")
@@ -67,12 +67,19 @@ def homepage():
 
 async def get_mouse_event_generator():
     """Yield SpaceMouse motion and button events formatted as Server-Sent Events (SSE)."""
-    reader, _ = await get_async_spacenav_socket_reader()
-    while True:
-        mouse_event = await reader.readexactly(32)
-        nums = struct.unpack("iiiiiiii", mouse_event)
-        event_data = from_message(list(nums))
-        yield f"data: {event_data}\n\n"  # <- SSE format
+    reader, writer = await get_async_spacenav_socket_reader()
+    try:
+        while True:
+            try:
+                mouse_event = await reader.readexactly(32)
+            except asyncio.IncompleteReadError:
+                return
+            nums = struct.unpack("iiiiiiii", mouse_event)
+            event_data = from_message(list(nums))
+            yield f"data: {event_data}\n\n"  # <- SSE format
+    finally:
+        writer.close()
+        await writer.wait_closed()
 
 
 @app.get("/events")
@@ -85,12 +92,17 @@ async def event_stream():
 async def nlproxy(ws: WebSocket):
     """This is the websocket that webapplications should connect to for mouse data"""
     wamp_session = WampSession(ws)
-    spacenav_reader, _ = await get_async_spacenav_socket_reader()
-    ctrl = await create_mouse_controller(wamp_session, spacenav_reader)
-    # TODO, better error handling then just dropping the websocket disconnect on the floor?
-    async with asyncio.TaskGroup() as tg:
-        tg.create_task(ctrl.start_mouse_event_stream(), name="mouse")
-        tg.create_task(ctrl.wamp_state_handler.start_wamp_message_stream(), name="wamp")
+    spacenav_reader, spacenav_writer = await get_async_spacenav_socket_reader()
+    try:
+        ctrl = await create_mouse_controller(wamp_session, spacenav_reader)
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(ctrl.start_mouse_event_stream(), name="mouse")
+            tg.create_task(ctrl.wamp_state_handler.start_wamp_message_stream(), name="wamp")
+    except* WebSocketDisconnect:
+        logging.info("Browser WebSocket client disconnected")
+    finally:
+        spacenav_writer.close()
+        await spacenav_writer.wait_closed()
 
 
 @cli.command()
@@ -98,15 +110,16 @@ def serve(
     host: str = "127.51.68.120",
     port: int = 8181,
     hot_reload: bool = False,
-    sensitivity: float = 1.0,
-    rot_sensitivity: float = 1.0,
-    pan_sensitivity: float = 1.0,
-    zoom_sensitivity: float = 1.0,
-    deadzone: int = 15,
-    exponent: float = 2.3,
-    fps: int = 60,
+    sensitivity: float = ControllerConfig.sensitivity,
+    rot_sensitivity: float = ControllerConfig.rot_sensitivity,
+    pan_sensitivity: float = ControllerConfig.pan_sensitivity,
+    zoom_sensitivity: float = ControllerConfig.zoom_sensitivity,
+    deadzone: int = ControllerConfig.deadzone,
+    exponent: float = ControllerConfig.exponent,
+    fps: int = ControllerConfig.fps,
 ):
     """Start the server that sends spacenav to browser based applications like onshape"""
+    os.environ["SPACENAV_PORT"] = str(port)
     os.environ["SPACENAV_SENSITIVITY"] = str(sensitivity)
     os.environ["SPACENAV_ROT_SENSITIVITY"] = str(rot_sensitivity)
     os.environ["SPACENAV_PAN_SENSITIVITY"] = str(pan_sensitivity)
@@ -129,7 +142,10 @@ def read_mouse():
         async for event in get_mouse_event_generator():
             logging.info(event.strip())
 
-    asyncio.run(read_mouse_stream())
+    try:
+        asyncio.run(read_mouse_stream())
+    except ConnectionError:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":
