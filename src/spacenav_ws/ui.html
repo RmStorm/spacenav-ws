@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>spacenav-ws — SpaceMouse Tuning</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-light: #f5f7fa;
+      --bg-dark: #111419;
+      --surface-light: #ffffff;
+      --surface-dark: #1a1f28;
+      --border-light: #d8dee9;
+      --border-dark: #2c3442;
+      --text-light: #18202c;
+      --text-dark: #e6edf7;
+      --muted-light: #596579;
+      --muted-dark: #93a1b7;
+      --accent-light: #1a56db;
+      --accent-dark: #5ea0ff;
+      --ok-light: #157347;
+      --ok-dark: #4cd98b;
+      --err-light: #c92a2a;
+      --err-dark: #ff6b6b;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --ok: var(--ok-light);
+      --err: var(--err-light);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --ok: var(--ok-dark);
+        --err: var(--err-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --err: light-dark(var(--err-light), var(--err-dark));
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 1.5rem;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      accent-color: var(--accent);
+      line-height: 1.45;
+    }
+
+    main {
+      max-width: 980px;
+      margin: 0 auto;
+      display: grid;
+      gap: 1.25rem;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.4rem;
+      font-weight: 650;
+    }
+
+    .status {
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+    .status.ok { color: var(--ok); }
+    .status.err { color: var(--err); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      gap: 1.25rem;
+      align-items: start;
+    }
+
+    @media (max-width: 780px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.15rem 1.25rem;
+    }
+
+    .card h2 {
+      margin: 0 0 0.9rem;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .control {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 0.35rem 0.75rem;
+      align-items: center;
+      margin-bottom: 0.85rem;
+    }
+
+    .control:last-of-type { margin-bottom: 0; }
+
+    .control label {
+      font-size: 0.9rem;
+      font-weight: 500;
+    }
+
+    .control input[type="number"],
+    .control select {
+      padding: 0.25rem 0.45rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+    }
+
+    .control input[type="number"] {
+      width: 5.2rem;
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+
+    .control select {
+      min-width: 11.5rem;
+    }
+
+    .section-divider {
+      margin: 1.1rem 0 0.85rem;
+      padding-top: 0.9rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+
+    details.sub-controls {
+      margin: -0.35rem 0 0.9rem;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+    }
+
+    details.sub-controls summary {
+      cursor: pointer;
+      font-size: 0.84rem;
+      color: var(--muted);
+      user-select: none;
+    }
+
+    details.sub-controls[open] summary {
+      margin-bottom: 0.7rem;
+      color: var(--text);
+    }
+
+    .control.per-axis-active input {
+      opacity: 0.4;
+      pointer-events: none;
+    }
+
+    .control input[type="range"] {
+      grid-column: 1 / -1;
+      width: 100%;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    @supports not (accent-color: var(--accent)) {
+      input[type="range"] {
+        -webkit-appearance: none;
+        appearance: none;
+        background: transparent;
+      }
+      input[type="range"]::-webkit-slider-runnable-track {
+        height: 6px;
+        border-radius: 3px;
+        background: linear-gradient(to right, var(--accent) var(--progress, 0%), var(--border) var(--progress, 0%));
+      }
+      input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: var(--accent);
+        margin-top: -5px;
+      }
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      margin-top: 1.1rem;
+      padding-top: 0.9rem;
+      border-top: 1px solid var(--border);
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    button {
+      padding: 0.45rem 0.85rem;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    button:hover { border-color: var(--accent); }
+
+    .config-path {
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      word-break: break-all;
+    }
+
+    .curve-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>spacenav-ws</h1>
+      <div id="status" class="status" role="status" aria-live="polite">Loading config…</div>
+    </header>
+
+    <div class="grid">
+      <section class="card" aria-labelledby="tuning-heading">
+        <h2 id="tuning-heading">Sensitivity &amp; Response</h2>
+        <form id="config-form">
+          <div class="control">
+            <label for="sensitivity">Overall Sensitivity</label>
+            <input type="number" id="sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Overall Sensitivity value">
+            <input type="range" id="sensitivity" name="sensitivity" min="0.1" max="6.0" step="0.05">
+          </div>
+
+          <div id="rot-overall-control" class="control">
+            <label for="rot_sensitivity">Rotation Sensitivity</label>
+            <input type="number" id="rot_sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Rotation Sensitivity value">
+            <input type="range" id="rot_sensitivity" name="rot_sensitivity" min="0.1" max="6.0" step="0.05">
+          </div>
+
+          <details id="rot-axes-details" class="sub-controls">
+            <summary>Per-axis rotation (Pitch / Yaw / Roll)</summary>
+            <div class="control">
+              <label for="pitch_sensitivity">Pitch (Tilt)</label>
+              <input type="number" id="pitch_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Pitch Sensitivity value">
+              <input type="range" id="pitch_sensitivity" name="pitch_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+            <div class="control">
+              <label for="yaw_sensitivity">Yaw (Spin)</label>
+              <input type="number" id="yaw_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Yaw Sensitivity value">
+              <input type="range" id="yaw_sensitivity" name="yaw_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+            <div class="control">
+              <label for="roll_sensitivity">Roll (Twist)</label>
+              <input type="number" id="roll_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Roll Sensitivity value">
+              <input type="range" id="roll_sensitivity" name="roll_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+          </details>
+
+          <div id="pan-overall-control" class="control">
+            <label for="pan_sensitivity">Pan Sensitivity</label>
+            <input type="number" id="pan_sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Pan Sensitivity value">
+            <input type="range" id="pan_sensitivity" name="pan_sensitivity" min="0.1" max="6.0" step="0.05">
+          </div>
+
+          <details id="pan-axes-details" class="sub-controls">
+            <summary>Per-axis pan (Horizontal / Vertical)</summary>
+            <div class="control">
+              <label for="pan_x_sensitivity">Horizontal (X)</label>
+              <input type="number" id="pan_x_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Horizontal Pan Sensitivity value">
+              <input type="range" id="pan_x_sensitivity" name="pan_x_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+            <div class="control">
+              <label for="pan_y_sensitivity">Vertical (Y)</label>
+              <input type="number" id="pan_y_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Vertical Pan Sensitivity value">
+              <input type="range" id="pan_y_sensitivity" name="pan_y_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+          </details>
+
+          <div class="control">
+            <label for="zoom_sensitivity">Zoom Sensitivity</label>
+            <input type="number" id="zoom_sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Zoom Sensitivity value">
+            <input type="range" id="zoom_sensitivity" name="zoom_sensitivity" min="0.1" max="6.0" step="0.05">
+          </div>
+
+          <div class="control">
+            <label for="deadzone">Deadzone (raw units / 350)</label>
+            <input type="number" id="deadzone-num" min="0" max="100" step="1" aria-label="Deadzone value">
+            <input type="range" id="deadzone" name="deadzone" min="0" max="100" step="1">
+          </div>
+
+          <div class="control">
+            <label for="exponent">Response Curve Exponent</label>
+            <input type="number" id="exponent-num" min="1.0" max="4.0" step="0.05" aria-label="Response Curve Exponent value">
+            <input type="range" id="exponent" name="exponent" min="1.0" max="4.0" step="0.05">
+          </div>
+
+          <div class="control">
+            <label for="fps">Update Rate (FPS)</label>
+            <input type="number" id="fps-num" min="20" max="120" step="5" aria-label="Update Rate FPS value">
+            <input type="range" id="fps" name="fps" min="20" max="120" step="5">
+          </div>
+
+          <div class="section-divider">Hardware Buttons</div>
+
+          <div class="control">
+            <label for="button_0">Left Button (0)</label>
+            <select id="button_0" name="button_0">
+              <option value="fit_front">Fit &amp; Front View</option>
+              <option value="fit_iso">Fit &amp; Isometric View</option>
+              <option value="fit">Fit View</option>
+              <option value="toggle_rotation_lock">Toggle Rotation Lock</option>
+              <option value="toggle_dominant">Toggle Dominant Axis</option>
+              <option value="none">Disabled</option>
+            </select>
+          </div>
+
+          <div class="control">
+            <label for="button_1">Right Button (1)</label>
+            <select id="button_1" name="button_1">
+              <option value="fit_front">Fit &amp; Front View</option>
+              <option value="fit_iso">Fit &amp; Isometric View</option>
+              <option value="fit">Fit View</option>
+              <option value="toggle_rotation_lock">Toggle Rotation Lock</option>
+              <option value="toggle_dominant">Toggle Dominant Axis</option>
+              <option value="none">Disabled</option>
+            </select>
+          </div>
+
+          <div class="actions">
+            <button type="button" id="reset-btn">Reset to defaults</button>
+            <span id="config-path" class="config-path"></span>
+          </div>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="curve-heading">
+        <h2 id="curve-heading">Response Curve</h2>
+        <svg id="curve-svg" class="curve-svg" viewBox="0 0 320 180" role="img" aria-label="SpaceMouse deflection response curve">
+          <rect id="deadzone-band" x="36" y="12" width="0" height="142" fill="var(--accent)" opacity="0.14"></rect>
+          <line x1="36" y1="154" x2="304" y2="154" stroke="var(--border)" stroke-width="1.5"></line>
+          <line x1="36" y1="12" x2="36" y2="154" stroke="var(--border)" stroke-width="1.5"></line>
+          <line x1="36" y1="106.7" x2="304" y2="106.7" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3"></line>
+          <line x1="36" y1="59.3" x2="304" y2="59.3" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3"></line>
+          <line x1="36" y1="12" x2="304" y2="12" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3"></line>
+          <path id="curve-path" d="" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round"></path>
+          <circle id="live-dot" cx="36" cy="154" r="4.5" fill="var(--ok)" opacity="0"></circle>
+          <text x="31" y="157" text-anchor="end" font-size="10" fill="var(--muted)">0</text>
+          <text x="31" y="110" text-anchor="end" font-size="10" fill="var(--muted)">2x</text>
+          <text x="31" y="62.5" text-anchor="end" font-size="10" fill="var(--muted)">4x</text>
+          <text x="31" y="15.5" text-anchor="end" font-size="10" fill="var(--muted)">6x</text>
+          <text x="170" y="174" text-anchor="middle" font-size="11" fill="var(--muted)">Puck deflection (0 – 350)</text>
+        </svg>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const FIELDS = [
+      "sensitivity",
+      "rot_sensitivity",
+      "pitch_sensitivity",
+      "yaw_sensitivity",
+      "roll_sensitivity",
+      "pan_sensitivity",
+      "pan_x_sensitivity",
+      "pan_y_sensitivity",
+      "zoom_sensitivity",
+      "deadzone",
+      "exponent",
+      "fps",
+    ];
+    const AXIS_GROUPS = [
+      {
+        overall: "rot_sensitivity",
+        flag: "rot_per_axis",
+        overallEl: document.getElementById("rot-overall-control"),
+        detailsEl: document.getElementById("rot-axes-details"),
+        axes: ["pitch_sensitivity", "yaw_sensitivity", "roll_sensitivity"],
+      },
+      {
+        overall: "pan_sensitivity",
+        flag: "pan_per_axis",
+        overallEl: document.getElementById("pan-overall-control"),
+        detailsEl: document.getElementById("pan-axes-details"),
+        axes: ["pan_x_sensitivity", "pan_y_sensitivity"],
+      },
+    ];
+    const MAX_AXIS = 350;
+    const MAX_OUTPUT = 6.0;
+    const statusEl = document.getElementById("status");
+    const pathEl = document.getElementById("config-path");
+    const curvePath = document.getElementById("curve-path");
+    const deadzoneBand = document.getElementById("deadzone-band");
+    const liveDot = document.getElementById("live-dot");
+    const supportsAccent = CSS.supports("accent-color", "auto");
+
+    let saveTimer = null;
+
+    function setStatus(text, kind = "") {
+      statusEl.textContent = text;
+      statusEl.className = "status" + (kind ? " " + kind : "");
+    }
+
+    function shapeAxis(raw, deadzone, exponent) {
+      const mag = Math.abs(raw);
+      if (mag <= deadzone) return 0;
+      const norm = Math.min((mag - deadzone) / Math.max(MAX_AXIS - deadzone, 1), 1);
+      return Math.pow(norm, exponent);
+    }
+
+    function updateProgressVar(range) {
+      if (supportsAccent) return;
+      const min = Number(range.min);
+      const max = Number(range.max);
+      const pct = ((Number(range.value) - min) / (max - min)) * 100;
+      range.style.setProperty("--progress", `${pct}%`);
+    }
+
+    function drawCurve(liveRaw = null) {
+      const sens = Number(document.getElementById("sensitivity").value) || 1.0;
+      const dz = Number(document.getElementById("deadzone").value);
+      const exp = Number(document.getElementById("exponent").value);
+      const x0 = 36, x1 = 304, y0 = 154, y1 = 12;
+      const w = x1 - x0, h = y0 - y1;
+
+      deadzoneBand.setAttribute("width", ((dz / MAX_AXIS) * w).toFixed(1));
+
+      const pts = [];
+      for (let i = 0; i <= 70; i++) {
+        const raw = (i / 70) * MAX_AXIS;
+        const out = Math.min(shapeAxis(raw, dz, exp) * sens, MAX_OUTPUT);
+        const px = x0 + (raw / MAX_AXIS) * w;
+        const py = y0 - (out / MAX_OUTPUT) * h;
+        pts.push(`${i === 0 ? "M" : "L"}${px.toFixed(1)},${py.toFixed(1)}`);
+      }
+      curvePath.setAttribute("d", pts.join(" "));
+
+      if (liveRaw !== null) {
+        const clamped = Math.min(Math.abs(liveRaw), MAX_AXIS);
+        const out = Math.min(shapeAxis(clamped, dz, exp) * sens, MAX_OUTPUT);
+        liveDot.setAttribute("cx", (x0 + (clamped / MAX_AXIS) * w).toFixed(1));
+        liveDot.setAttribute("cy", (y0 - (out / MAX_OUTPUT) * h).toFixed(1));
+        liveDot.setAttribute("opacity", clamped > 0 ? "1" : "0.25");
+      }
+    }
+
+    function setFieldValue(field, value) {
+      const range = document.getElementById(field);
+      const num = document.getElementById(`${field}-num`);
+      range.value = value;
+      num.value = value;
+      updateProgressVar(range);
+    }
+
+    function setOverallDisabled(group, disabled) {
+      group.overallEl.classList.toggle("per-axis-active", disabled);
+      document.getElementById(group.overall).disabled = disabled;
+      document.getElementById(`${group.overall}-num`).disabled = disabled;
+    }
+
+    function applyConfigToForm(cfg) {
+      for (const field of FIELDS) {
+        if (cfg[field] !== undefined) {
+          setFieldValue(field, cfg[field]);
+        }
+      }
+      const bm = cfg.button_mappings || {};
+      if (bm["0"] !== undefined) document.getElementById("button_0").value = bm["0"];
+      if (bm["1"] !== undefined) document.getElementById("button_1").value = bm["1"];
+
+      for (const group of AXIS_GROUPS) {
+        const enabled = Boolean(cfg[group.flag]);
+        group.detailsEl.open = enabled;
+        setOverallDisabled(group, enabled);
+      }
+      drawCurve();
+    }
+
+    function collectConfig() {
+      const cfg = {};
+      for (const field of FIELDS) {
+        const val = Number(document.getElementById(field).value);
+        cfg[field] = (field === "deadzone" || field === "fps") ? Math.round(val) : val;
+      }
+      for (const group of AXIS_GROUPS) {
+        cfg[group.flag] = group.detailsEl.open;
+      }
+      cfg.button_mappings = {
+        "0": document.getElementById("button_0").value,
+        "1": document.getElementById("button_1").value,
+      };
+      return cfg;
+    }
+
+    async function saveConfig() {
+      setStatus("Saving…");
+      try {
+        const res = await fetch("/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(collectConfig()),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        pathEl.textContent = data.config_path;
+        setStatus("Saved & applied live", "ok");
+      } catch (err) {
+        setStatus(`Save failed: ${err.message}`, "err");
+      }
+    }
+
+    function scheduleSave() {
+      drawCurve();
+      setStatus("Updating…");
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(saveConfig, 120);
+    }
+
+    for (const field of FIELDS) {
+      const range = document.getElementById(field);
+      const num = document.getElementById(`${field}-num`);
+      range.addEventListener("input", () => {
+        num.value = range.value;
+        updateProgressVar(range);
+        scheduleSave();
+      });
+      num.addEventListener("input", () => {
+        if (num.value === "") return;
+        range.value = num.value;
+        updateProgressVar(range);
+        scheduleSave();
+      });
+    }
+
+    for (const btnId of ["button_0", "button_1"]) {
+      document.getElementById(btnId).addEventListener("change", scheduleSave);
+    }
+
+    for (const group of AXIS_GROUPS) {
+      group.detailsEl.addEventListener("toggle", () => {
+        if (group.detailsEl.open === group.overallEl.classList.contains("per-axis-active")) return;
+        setOverallDisabled(group, group.detailsEl.open);
+        scheduleSave();
+      });
+    }
+
+    document.getElementById("reset-btn").addEventListener("click", async () => {
+      setStatus("Resetting…");
+      try {
+        const res = await fetch("/config/reset", { method: "POST" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        applyConfigToForm(data.config);
+        pathEl.textContent = data.config_path;
+        setStatus("Reset to defaults & saved", "ok");
+      } catch (err) {
+        setStatus(`Reset failed: ${err.message}`, "err");
+      }
+    });
+
+    async function init() {
+      try {
+        const res = await fetch("/config");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        applyConfigToForm(data.config);
+        pathEl.textContent = data.config_path;
+        setStatus("Connected — changes apply live", "ok");
+      } catch (err) {
+        setStatus(`Failed to load config: ${err.message}`, "err");
+      }
+
+      const evtSource = new EventSource("/events");
+      evtSource.onmessage = (event) => {
+        const match = event.data.match(/x=(-?\d+), y=(-?\d+), z=(-?\d+), pitch=(-?\d+), yaw=(-?\d+), roll=(-?\d+)/);
+        if (match) {
+          const maxRaw = Math.max(...match.slice(1).map((v) => Math.abs(Number(v))));
+          drawCurve(maxRaw);
+        }
+      };
+    }
+
+    init();
+  </script>
+</body>
+</html>
