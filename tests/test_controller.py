@@ -1,11 +1,15 @@
 import asyncio
+import json
 import struct
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 
 from spacenav_ws.controller import Controller, ControllerConfig, Mouse3d, orthonormalize, shape_axis
+from spacenav_ws.main import ConfigUpdate, get_config, homepage, live_config, reset_config, update_config
 from spacenav_ws.spacenav import ButtonEvent, MotionEvent, from_message
 from spacenav_ws.wamp import CallError, CallResult, Prefix, WampProtocol, WampSession
 
@@ -357,3 +361,70 @@ def test_wamp_session_rpc_registration_and_cancellation_cleanup():
         await session.handle_callerror(CallError("unknown", "err", "desc"))
 
     asyncio.run(run())
+
+
+def test_config_save_load_precedence_and_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    cfg_file = tmp_path / "spacenav-ws" / "config.json"
+    monkeypatch.setenv("SPACENAV_CONFIG_PATH", str(cfg_file))
+
+    cfg = ControllerConfig(sensitivity=1.5, deadzone=20, exponent=2.8, fps=75)
+    saved = cfg.save()
+    assert saved == cfg_file
+    assert json.loads(cfg_file.read_text(encoding="utf-8"))["sensitivity"] == pytest.approx(1.5)
+
+    # Load from disk
+    loaded = ControllerConfig.load()
+    assert loaded.sensitivity == pytest.approx(1.5)
+    assert loaded.deadzone == 20
+    assert loaded.exponent == pytest.approx(2.8)
+    assert loaded.fps == 75
+
+    # Env vars take precedence over saved JSON
+    monkeypatch.setenv("SPACENAV_SENSITIVITY", "0.6")
+    overridden = ControllerConfig.load()
+    assert overridden.sensitivity == pytest.approx(0.6)
+    assert overridden.deadzone == 20
+
+    # Validation rejects out-of-range values
+    with pytest.raises(ValueError):
+        cfg.update({"sensitivity": -1.0})
+    with pytest.raises(ValueError):
+        cfg.update({"deadzone": 400})
+    with pytest.raises(ValueError):
+        cfg.update({"fps": 0})
+
+
+def test_web_ui_and_config_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setenv("SPACENAV_CONFIG_PATH", str(cfg_file))
+    original = live_config.to_dict()
+    try:
+        # Homepage renders the Web UI HTML
+        resp = homepage()
+        assert resp.status_code == 200
+        assert "Sensitivity &amp; Response" in resp.body.decode("utf-8")
+
+        # PUT /config updates live_config in place and persists to disk
+        updated = update_config(ConfigUpdate(sensitivity=1.4, deadzone=22, exponent=2.6))
+        assert live_config.sensitivity == pytest.approx(1.4)
+        assert live_config.deadzone == 22
+        assert updated["config"]["exponent"] == pytest.approx(2.6)
+        assert cfg_file.is_file()
+
+        # GET /config reflects updated live state
+        fetched = get_config()
+        assert fetched["config"]["sensitivity"] == pytest.approx(1.4)
+        assert fetched["config_path"] == str(cfg_file)
+
+        # Invalid values raise HTTP 422
+        with pytest.raises(HTTPException) as exc_info:
+            update_config(ConfigUpdate(sensitivity=0.0))
+        assert exc_info.value.status_code == 422
+
+        # POST /config/reset restores defaults and saves
+        reset = reset_config()
+        defaults = ControllerConfig().to_dict()
+        assert reset["config"] == defaults
+        assert live_config.to_dict() == defaults
+    finally:
+        live_config.update(original)

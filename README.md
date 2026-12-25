@@ -9,7 +9,8 @@
 - [About](#about)  
 - [Prerequisites](#prerequisites)  
 - [Usage](#usage)  
-- [Development](#development)  
+- [Tuning & Configuration](#tuning--configuration)  
+- [Development](#developing)  
 
 ## About
 
@@ -63,6 +64,26 @@ Now open: [https://127.51.68.120:8181](https://127.51.68.120:8181). When prompte
 Install [Tampermonkey](https://addons.mozilla.org/en-US/firefox/addon/tampermonkey/?utm_source=addons.mozilla.org&utm_medium=referral&utm_content=search). After installing, click this [link](https://greasyfork.org/en/scripts/533516-onshape-3d-mouse-on-linux-in-page-patch) for one‑click install of the script.
 
 4. **Open an Onshape document and test your mouse!**
+
+## Tuning & Configuration
+
+While `spacenav-ws serve` is running, open [https://127.51.68.120:8181](https://127.51.68.120:8181) to tune sensitivity and response settings live:
+
+- **Overall / Rotation / Pan / Zoom sensitivity**
+- **Deadzone** (raw `spacenavd` units out of 350)
+- **Response curve exponent** (higher values give finer control near center with faster top speed at full deflection)
+- **Update rate (FPS)**
+- **Live response-curve preview** showing the deadzone, scaled output curve, and real-time puck deflection
+
+Changes take effect immediately in active Onshape tabs (no restart or page reload needed) and are automatically saved to `~/.config/spacenav-ws/config.json` (or `$XDG_CONFIG_HOME/spacenav-ws/config.json`, overridable with `SPACENAV_CONFIG_PATH`).
+
+You can also override any setting for a single run via CLI flags:
+
+```bash
+uv run spacenav-ws serve --sensitivity 1.2 --deadzone 20 --exponent 2.3 --fps 60
+```
+
+Configuration precedence is: **defaults < saved `config.json` < CLI flags / `SPACENAV_*` environment variables**.
 
 ## Developing
 

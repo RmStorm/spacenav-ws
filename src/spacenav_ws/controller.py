@@ -1,9 +1,11 @@
 import asyncio
+import json
 import logging
 import math
 import os
 import struct
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -13,6 +15,17 @@ from spacenav_ws.spacenav import MotionEvent, ButtonEvent, from_message
 from spacenav_ws.wamp import WampSession, Prefix, Call, Subscribe, CallResult
 
 SPACENAV_MAX_AXIS = 350.0
+TUNABLE_FIELDS = ("sensitivity", "rot_sensitivity", "pan_sensitivity", "zoom_sensitivity", "deadzone", "exponent", "fps")
+
+
+def get_config_path() -> Path:
+    """Return the path to the persisted JSON configuration file."""
+    override = os.getenv("SPACENAV_CONFIG_PATH")
+    if override:
+        return Path(override)
+    xdg_config = os.getenv("XDG_CONFIG_HOME")
+    base = Path(xdg_config) if xdg_config else Path.home() / ".config"
+    return base / "spacenav-ws" / "config.json"
 
 
 @dataclass
@@ -33,26 +46,79 @@ class ControllerConfig:
     base_pan_screens_per_sec: float = 1.8
     base_zoom_rate_per_sec: float = 3.0
 
+    def to_dict(self) -> dict[str, float | int]:
+        """Return a JSON-serializable dictionary of user-tunable parameters."""
+        return {field: getattr(self, field) for field in TUNABLE_FIELDS}
+
+    def update(self, values: dict[str, Any]) -> None:
+        """Validate and apply partial parameter updates in place."""
+        for key, raw_val in values.items():
+            if key not in TUNABLE_FIELDS or raw_val is None:
+                continue
+            if key in ("deadzone", "fps"):
+                val = int(raw_val)
+                if key == "deadzone" and not (0 <= val < int(SPACENAV_MAX_AXIS)):
+                    raise ValueError(f"deadzone must be in [0, {int(SPACENAV_MAX_AXIS) - 1}]")
+                if key == "fps" and not (1 <= val <= 240):
+                    raise ValueError("fps must be in [1, 240]")
+                setattr(self, key, val)
+            else:
+                val = float(raw_val)
+                if not math.isfinite(val) or val <= 0.0:
+                    raise ValueError(f"{key} must be a positive finite number")
+                setattr(self, key, val)
+
+    def save(self, path: Path | None = None) -> Path:
+        """Persist tunable parameters to disk as JSON and return the written path."""
+        target = path or get_config_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8")
+        return target
+
     @classmethod
     def from_env(cls) -> "ControllerConfig":
-        """Build a ControllerConfig by reading SPACENAV_* environment variable overrides."""
-        def _get_float(name: str, default: float) -> float:
-            val = os.getenv(name)
-            return float(val) if val is not None else default
+        """Build a ControllerConfig from defaults overlaid with SPACENAV_* environment variables."""
+        cfg = cls()
+        env_map = {
+            "SPACENAV_SENSITIVITY": "sensitivity",
+            "SPACENAV_ROT_SENSITIVITY": "rot_sensitivity",
+            "SPACENAV_PAN_SENSITIVITY": "pan_sensitivity",
+            "SPACENAV_ZOOM_SENSITIVITY": "zoom_sensitivity",
+            "SPACENAV_DEADZONE": "deadzone",
+            "SPACENAV_EXPONENT": "exponent",
+            "SPACENAV_FPS": "fps",
+        }
+        overrides = {field: os.getenv(env_var) for env_var, field in env_map.items() if os.getenv(env_var) is not None}
+        cfg.update(overrides)
+        return cfg
 
-        def _get_int(name: str, default: int) -> int:
-            val = os.getenv(name)
-            return int(val) if val is not None else default
+    @classmethod
+    def load(cls, path: Path | None = None) -> "ControllerConfig":
+        """Load config with precedence: defaults < saved JSON file < SPACENAV_* env vars."""
+        cfg = cls()
+        target = path or get_config_path()
+        if target.is_file():
+            try:
+                data = json.loads(target.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    cfg.update(data)
+            except (OSError, ValueError) as exc:
+                logging.warning("Ignoring invalid config file %s: %s", target, exc)
 
-        return cls(
-            sensitivity=_get_float("SPACENAV_SENSITIVITY", cls.sensitivity),
-            rot_sensitivity=_get_float("SPACENAV_ROT_SENSITIVITY", cls.rot_sensitivity),
-            pan_sensitivity=_get_float("SPACENAV_PAN_SENSITIVITY", cls.pan_sensitivity),
-            zoom_sensitivity=_get_float("SPACENAV_ZOOM_SENSITIVITY", cls.zoom_sensitivity),
-            deadzone=_get_int("SPACENAV_DEADZONE", cls.deadzone),
-            exponent=_get_float("SPACENAV_EXPONENT", cls.exponent),
-            fps=_get_int("SPACENAV_FPS", cls.fps),
-        )
+        env_cfg = cls.from_env()
+        env_map = {
+            "SPACENAV_SENSITIVITY": "sensitivity",
+            "SPACENAV_ROT_SENSITIVITY": "rot_sensitivity",
+            "SPACENAV_PAN_SENSITIVITY": "pan_sensitivity",
+            "SPACENAV_ZOOM_SENSITIVITY": "zoom_sensitivity",
+            "SPACENAV_DEADZONE": "deadzone",
+            "SPACENAV_EXPONENT": "exponent",
+            "SPACENAV_FPS": "fps",
+        }
+        for env_var, field in env_map.items():
+            if os.getenv(env_var) is not None:
+                setattr(cfg, field, getattr(env_cfg, field))
+        return cfg
 
 
 def shape_axis(raw: int, deadzone: int, exponent: float) -> float:
@@ -226,11 +292,11 @@ class Controller:
 
     async def _drive_client_loop(self):
         """Drive the browser client at a steady frame rate with zero per-frame reads during motion."""
-        frame_dt = 1.0 / max(self.config.fps, 1)
         loop = asyncio.get_running_loop()
         last_tick = loop.time()
 
         while not self._reader_closed.is_set():
+            frame_dt = 1.0 / max(self.config.fps, 1)
             await asyncio.sleep(frame_dt)
             now = loop.time()
             dt = min(now - last_tick, 0.05)
@@ -392,7 +458,11 @@ class Controller:
             await self.remote_write_optional("transaction", 0)
 
 
-async def create_mouse_controller(wamp_state_handler: WampSession, spacenav_reader: asyncio.StreamReader) -> Controller:
+async def create_mouse_controller(
+    wamp_state_handler: WampSession,
+    spacenav_reader: asyncio.StreamReader,
+    config: ControllerConfig | None = None,
+) -> Controller:
     """
     This takes in an active websocket wrapped in a wampsession, it consumes the first couple of messages that form a sort of pseudo handshake..
     When all is said is done it returns an active controller!
@@ -416,7 +486,7 @@ async def create_mouse_controller(wamp_state_handler: WampSession, spacenav_read
     assert isinstance(msg, Call)
     assert msg.proc_uri == "3dx_rpc:create" and msg.args[0] == "3dconnexion:3dcontroller" and msg.args[1] == mouse.id
     metadata = msg.args[2]
-    controller = Controller(spacenav_reader, mouse, wamp_state_handler, metadata)
+    controller = Controller(spacenav_reader, mouse, wamp_state_handler, metadata, config=config)
     logging.info(f'Created controller "{controller.id}" for mouse "{mouse.id}", for client "{metadata["name"]}", version "{metadata["version"]}"')
 
     await wamp_state_handler.wamp.send_message(CallResult(msg.call_id, {"instance": controller.id}))

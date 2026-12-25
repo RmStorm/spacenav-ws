@@ -6,12 +6,13 @@ from pathlib import Path
 
 import typer
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, HTMLResponse
+from pydantic import BaseModel
 from rich.logging import RichHandler
 
-from spacenav_ws.controller import ControllerConfig, create_mouse_controller
+from spacenav_ws.controller import ControllerConfig, create_mouse_controller, get_config_path
 from spacenav_ws.spacenav import from_message, get_async_spacenav_socket_reader
 from spacenav_ws.wamp import WampSession
 
@@ -27,10 +28,25 @@ ORIGINS = [
 
 CERT_FILE = Path(__file__).parent / "certs" / "ip.crt"
 KEY_FILE = Path(__file__).parent / "certs" / "ip.key"
+UI_FILE = Path(__file__).parent / "ui.html"
 
 cli = typer.Typer()
 app = FastAPI()
-app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "OPTIONS"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=["GET", "PUT", "POST", "OPTIONS"], allow_headers=["*"])
+
+live_config = ControllerConfig.load()
+
+
+class ConfigUpdate(BaseModel):
+    """Request payload for updating tunable SpaceMouse parameters."""
+
+    sensitivity: float | None = None
+    rot_sensitivity: float | None = None
+    pan_sensitivity: float | None = None
+    zoom_sensitivity: float | None = None
+    deadzone: int | None = None
+    exponent: float | None = None
+    fps: int | None = None
 
 
 @app.get("/3dconnexion/nlproxy")
@@ -41,28 +57,37 @@ async def get_info():
 
 @app.get("/")
 def homepage():
-    """Tiny bit of HTML that displays mouse movement data"""
-    html = """
-    <html>
-        <body>
-            <h1>Mouse Stream</h1>
-            <p>Move your spacemouse and motion data should appear here!</p>
-            <pre id="output"></pre>
-            <script>
-                const evtSource = new EventSource("/events");
-                const maxLines = 30;
-                const lines = [];
+    """Serve the interactive SpaceMouse tuning UI and live event stream."""
+    return HTMLResponse(content=UI_FILE.read_text(encoding="utf-8"), status_code=200)
 
-                evtSource.onmessage = function(event) {
-                    lines.push(event.data);
-                    if (lines.length > maxLines) {lines.shift()}
-                    document.getElementById("output").textContent = lines.join("\\n");
-                };
-            </script>
-        </body>
-    </html>
-    """
-    return HTMLResponse(content=html, status_code=200)
+
+@app.get("/config")
+def get_config():
+    """Return the active SpaceMouse configuration, defaults, and persisted file path."""
+    return {
+        "config": live_config.to_dict(),
+        "defaults": ControllerConfig().to_dict(),
+        "config_path": str(get_config_path()),
+    }
+
+
+@app.put("/config")
+def update_config(payload: ConfigUpdate):
+    """Update the active SpaceMouse configuration in place and persist it to disk."""
+    try:
+        live_config.update(payload.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    saved_path = live_config.save()
+    return {"config": live_config.to_dict(), "config_path": str(saved_path)}
+
+
+@app.post("/config/reset")
+def reset_config():
+    """Reset the active SpaceMouse configuration to defaults and persist it to disk."""
+    live_config.update(ControllerConfig().to_dict())
+    saved_path = live_config.save()
+    return {"config": live_config.to_dict(), "config_path": str(saved_path)}
 
 
 async def get_mouse_event_generator():
@@ -94,7 +119,7 @@ async def nlproxy(ws: WebSocket):
     wamp_session = WampSession(ws)
     spacenav_reader, spacenav_writer = await get_async_spacenav_socket_reader()
     try:
-        ctrl = await create_mouse_controller(wamp_session, spacenav_reader)
+        ctrl = await create_mouse_controller(wamp_session, spacenav_reader, config=live_config)
         async with asyncio.TaskGroup() as tg:
             tg.create_task(ctrl.start_mouse_event_stream(), name="mouse")
             tg.create_task(ctrl.wamp_state_handler.start_wamp_message_stream(), name="wamp")
@@ -112,23 +137,29 @@ def serve(
     hot_reload: bool = False,
     ssl_certfile: Path = CERT_FILE,
     ssl_keyfile: Path = KEY_FILE,
-    sensitivity: float = ControllerConfig.sensitivity,
-    rot_sensitivity: float = ControllerConfig.rot_sensitivity,
-    pan_sensitivity: float = ControllerConfig.pan_sensitivity,
-    zoom_sensitivity: float = ControllerConfig.zoom_sensitivity,
-    deadzone: int = ControllerConfig.deadzone,
-    exponent: float = ControllerConfig.exponent,
-    fps: int = ControllerConfig.fps,
+    sensitivity: float | None = None,
+    rot_sensitivity: float | None = None,
+    pan_sensitivity: float | None = None,
+    zoom_sensitivity: float | None = None,
+    deadzone: int | None = None,
+    exponent: float | None = None,
+    fps: int | None = None,
 ):
     """Start the server that sends spacenav to browser based applications like onshape"""
     os.environ["SPACENAV_PORT"] = str(port)
-    os.environ["SPACENAV_SENSITIVITY"] = str(sensitivity)
-    os.environ["SPACENAV_ROT_SENSITIVITY"] = str(rot_sensitivity)
-    os.environ["SPACENAV_PAN_SENSITIVITY"] = str(pan_sensitivity)
-    os.environ["SPACENAV_ZOOM_SENSITIVITY"] = str(zoom_sensitivity)
-    os.environ["SPACENAV_DEADZONE"] = str(deadzone)
-    os.environ["SPACENAV_EXPONENT"] = str(exponent)
-    os.environ["SPACENAV_FPS"] = str(fps)
+    cli_overrides = {
+        "SPACENAV_SENSITIVITY": sensitivity,
+        "SPACENAV_ROT_SENSITIVITY": rot_sensitivity,
+        "SPACENAV_PAN_SENSITIVITY": pan_sensitivity,
+        "SPACENAV_ZOOM_SENSITIVITY": zoom_sensitivity,
+        "SPACENAV_DEADZONE": deadzone,
+        "SPACENAV_EXPONENT": exponent,
+        "SPACENAV_FPS": fps,
+    }
+    for env_var, val in cli_overrides.items():
+        if val is not None:
+            os.environ[env_var] = str(val)
+    live_config.update(ControllerConfig.load().to_dict())
     if ssl_certfile == CERT_FILE:
         logging.warning(f"Navigate to: https://{host}:{port} You should be prompted to add the cert as an exception to your browser!!")
     uvicorn.run(
