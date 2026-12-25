@@ -1,6 +1,9 @@
 import asyncio
 import logging
+import math
+import os
 import struct
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -9,59 +12,116 @@ from scipy.spatial import transform
 from spacenav_ws.spacenav import MotionEvent, ButtonEvent, from_message
 from spacenav_ws.wamp import WampSession, Prefix, Call, Subscribe, CallResult
 
+SPACENAV_MAX_AXIS = 350.0
+
+
+@dataclass
+class ControllerConfig:
+    """Tunable motion parameters for the SpaceMouse controller."""
+
+    sensitivity: float = 1.0
+    rot_sensitivity: float = 1.0
+    pan_sensitivity: float = 1.0
+    zoom_sensitivity: float = 1.0
+    deadzone: int = 15
+    exponent: float = 2.3
+    fps: int = 60
+    idle_timeout_s: float = 0.12
+
+    # Base rates at full puck deflection (1.0) with sensitivity=1.0
+    base_rot_deg_per_sec: float = 240.0
+    base_pan_screens_per_sec: float = 1.8
+    base_zoom_rate_per_sec: float = 3.0
+
+    @classmethod
+    def from_env(cls) -> "ControllerConfig":
+        """Build a ControllerConfig by reading SPACENAV_* environment variable overrides."""
+        def _get_float(name: str, default: float) -> float:
+            val = os.getenv(name)
+            return float(val) if val is not None else default
+
+        def _get_int(name: str, default: int) -> int:
+            val = os.getenv(name)
+            return int(val) if val is not None else default
+
+        return cls(
+            sensitivity=_get_float("SPACENAV_SENSITIVITY", cls.sensitivity),
+            rot_sensitivity=_get_float("SPACENAV_ROT_SENSITIVITY", cls.rot_sensitivity),
+            pan_sensitivity=_get_float("SPACENAV_PAN_SENSITIVITY", cls.pan_sensitivity),
+            zoom_sensitivity=_get_float("SPACENAV_ZOOM_SENSITIVITY", cls.zoom_sensitivity),
+            deadzone=_get_int("SPACENAV_DEADZONE", cls.deadzone),
+            exponent=_get_float("SPACENAV_EXPONENT", cls.exponent),
+            fps=_get_int("SPACENAV_FPS", cls.fps),
+        )
+
+
+def shape_axis(raw: int, deadzone: int, exponent: float) -> float:
+    """Apply deadzone, normalize to [-1, 1], and apply a non-linear response curve."""
+    mag = abs(raw)
+    if mag <= deadzone:
+        return 0.0
+    norm = min((mag - deadzone) / max(SPACENAV_MAX_AXIS - deadzone, 1.0), 1.0)
+    curved = norm**exponent
+    return curved if raw > 0 else -curved
+
+
+def orthonormalize(mat3: np.ndarray) -> np.ndarray:
+    """Project a 3x3 matrix onto the nearest proper rotation matrix in SO(3)."""
+    U, _, Vt = np.linalg.svd(mat3)
+    R = U @ Vt
+    if np.linalg.det(R) < 0:
+        U[:, -1] *= -1
+        R = U @ Vt
+    return R
+
 
 class Mouse3d:
-    """This bad boy doesn't do a damn thing right now!"""
+    """Placeholder representation for a connected 3D mouse device."""
 
     def __init__(self):
+        """Initialize the mouse device with a default identifier."""
         self.id = "mouse0"
 
 
 class Controller:
-    """Manage shared state and event streaming between a local 3D mouse and a remote client.
+    """Manage shared state and event streaming between a local 3D mouse and a remote client."""
 
-    This class subscribes clients over WAMP, tracks focus/subscription state,
-    reads raw 3D mouse data from an asyncio.StreamReader, and forwards
-    MotionEvent/ButtonEvent updates back to the client via RPC. It also
-    provides utility methods for affine‐pivot calculations and generic
-    remote_read/write operations.
-
-    Args:
-        reader (asyncio.StreamReader):
-            Asynchronous stream reader for receiving raw 3D mouse packets.
-        _ (Mouse3d):
-            Doesn't do anything.. things should be restructured so that it does probably.
-        wamp_state_handler (WampSession):
-            WAMP session handler that manages subscriptions and RPC calls.
-        client_metadata (dict):
-            Metadata about the connected client (e.g. its name and capabilities).
-
-    Attributes:
-        id (str):
-            Unique identifier for this controller instance (defaults to "controller0").
-        client_metadata (dict):
-            Same as the constructor arg: information about the client.
-        reader (asyncio.StreamReader):
-            Stream reader for incoming mouse event bytes.
-        wamp_state_handler (WampSession):
-            WAMP session object for subscribing and remote RPC.
-        subscribed (bool):
-            True once the client has subscribed to this controller’s URI.
-        focus (bool):
-            True when this controller is in focus and should send events.
-    """
-
-    def __init__(self, reader: asyncio.StreamReader, _: Mouse3d, wamp_state_handler: WampSession, client_metadata: dict):
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        _: Mouse3d,
+        wamp_state_handler: WampSession,
+        client_metadata: dict,
+        config: ControllerConfig | None = None,
+    ):
+        """Initialize the controller, register WAMP handlers, and prepare motion state."""
         self.id = "controller0"
         self.client_metadata = client_metadata
         self.reader = reader
         self.wamp_state_handler = wamp_state_handler
+        self.config = config or ControllerConfig.from_env()
 
         self.wamp_state_handler.wamp.subscribe_handlers[self.controller_uri] = self.subscribe
         self.wamp_state_handler.wamp.call_handlers["wss://127.51.68.120/3dconnexion#update"] = self.client_update
 
         self.subscribed = False
         self.focus = False
+
+        # Decoupled input state (updated continuously by reader task, consumed at 60 Hz by driver task)
+        self._latest_motion: MotionEvent | None = None
+        self._last_motion_time: float = 0.0
+        self._button_queue: asyncio.Queue[ButtonEvent] = asyncio.Queue()
+        self._unsupported_props: set[str] = set()
+
+        # Active motion-gesture state (fetched once on motion start, integrated locally at 60 Hz)
+        self._in_motion: bool = False
+        self._tx_id: int = 0
+        self._curr_affine: np.ndarray | None = None
+        self._perspective: bool = False
+        self._rotatable: bool = True
+        self._view_extents: list[float] | None = None
+        self._pivot: np.ndarray = np.zeros(3, dtype=np.float32)
+        self._model_diag: float = 1.0
 
     async def subscribe(self, msg: Subscribe):
         """When a subscription request for self.controller_uri comes in we start broadcasting!"""
@@ -70,95 +130,260 @@ class Controller:
         self.focus = True
 
     async def client_update(self, controller_id: str, args: dict[str, Any]):
-        # TODO Maybe use some more of this data that the client sends our way?
-        logging.debug("Got update for '%s': %s, THESE ARE DROPPED FOR NOW!", controller_id, args)
+        """Handle state updates (such as window focus changes) pushed by the browser client."""
+        logging.debug("Got update for '%s': %s", controller_id, args)
         if (focus := args.get("focus")) is not None:
             self.focus = focus
 
     @property
     def controller_uri(self) -> str:
+        """Return the WAMP topic URI identifying this 3D controller instance."""
         return f"wss://127.51.68.120/3dconnexion3dcontroller/{self.id}"
 
-    async def remote_write(self, *args):
+    async def remote_write(self, *args: Any):
+        """Write a property value to the browser client via WAMP self:update RPC."""
         return await self.wamp_state_handler.client_rpc(self.controller_uri, "self:update", *args)
 
-    async def remote_read(self, *args):
+    async def remote_read(self, *args: Any):
+        """Read a property value from the browser client via WAMP self:read RPC."""
         return await self.wamp_state_handler.client_rpc(self.controller_uri, "self:read", *args)
 
+    async def remote_read_optional(self, prop: str, default: Any = None) -> Any:
+        """Read a client property, caching and returning `default` if the client doesn't support it."""
+        if prop in self._unsupported_props:
+            return default
+        try:
+            return await self.remote_read(prop)
+        except ValueError:
+            self._unsupported_props.add(prop)
+            logging.info("Client does not support read property '%s'; using default %r", prop, default)
+            return default
+
+    async def remote_write_optional(self, prop: str, value: Any) -> bool:
+        """Write a client property, caching and skipping future writes if unsupported."""
+        key = f"write:{prop}"
+        if key in self._unsupported_props:
+            return False
+        try:
+            await self.remote_write(prop, value)
+            return True
+        except ValueError:
+            self._unsupported_props.add(key)
+            logging.info("Client does not support write property '%s'", prop)
+            return False
+
     async def start_mouse_event_stream(self):
-        """Right now we try to send every event to the client.. we should possibly maybe debounce?"""
-        logging.info("Starting the mouse stream")
+        """Run the non-blocking spacenav socket reader and the 60 Hz client driver loop concurrently."""
+        logging.info(
+            "Starting mouse stream (fps=%d, sens=%.2f, deadzone=%d, exp=%.2f)",
+            self.config.fps,
+            self.config.sensitivity,
+            self.config.deadzone,
+            self.config.exponent,
+        )
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(self._read_spacenav_loop(), name="spacenav-reader")
+            tg.create_task(self._drive_client_loop(), name="client-driver")
+
+    async def _read_spacenav_loop(self):
+        """Continuously drain 32-byte packets from spacenavd so the Unix socket buffer never backs up."""
+        loop = asyncio.get_running_loop()
         while True:
-            mouse_event = await self.reader.read(32)
-            if self.focus and self.subscribed:
-                nums = struct.unpack("iiiiiiii", mouse_event)
-                event = from_message(list(nums))
-                if self.client_metadata["name"] in ["Onshape", "WebThreeJS Sample"]:
-                    await self.update_client(event)
-                else:
-                    logging.warning("Unknown client! Cannot send mouse events, client_metadata:%s", self.client_metadata)
+            try:
+                mouse_event = await self.reader.readexactly(32)
+            except asyncio.IncompleteReadError:
+                logging.warning("spacenavd socket closed")
+                return
+            nums = struct.unpack("iiiiiiii", mouse_event)
+            event = from_message(list(nums))
+            if isinstance(event, MotionEvent):
+                self._latest_motion = event
+                self._last_motion_time = loop.time()
+            elif isinstance(event, ButtonEvent) and event.pressed:
+                self._button_queue.put_nowait(event)
+
+    def _get_shaped_motion(self, now: float) -> tuple[float, float, float, float, float, float] | None:
+        """Return shaped (x, y, z, pitch, yaw, roll) in [-1, 1], or None if puck is at rest."""
+        ev = self._latest_motion
+        if ev is None or (now - self._last_motion_time) > self.config.idle_timeout_s:
+            return None
+        dz = self.config.deadzone
+        exp = self.config.exponent
+        shaped = (
+            shape_axis(ev.x, dz, exp),
+            shape_axis(ev.y, dz, exp),
+            shape_axis(ev.z, dz, exp),
+            shape_axis(ev.pitch, dz, exp),
+            shape_axis(ev.yaw, dz, exp),
+            shape_axis(ev.roll, dz, exp),
+        )
+        if not any(shaped):
+            return None
+        return shaped
+
+    async def _drive_client_loop(self):
+        """Drive the browser client at a steady frame rate with zero per-frame reads during motion."""
+        frame_dt = 1.0 / max(self.config.fps, 1)
+        loop = asyncio.get_running_loop()
+        last_tick = loop.time()
+
+        while True:
+            await asyncio.sleep(frame_dt)
+            now = loop.time()
+            dt = min(now - last_tick, 0.05)
+            last_tick = now
+
+            if not (self.focus and self.subscribed):
+                if self._in_motion:
+                    await self._end_motion()
+                continue
+
+            if self.client_metadata.get("name") not in ["Onshape", "WebThreeJS Sample"]:
+                continue
+
+            # Handle any button presses (fit view)
+            while not self._button_queue.empty():
+                btn = self._button_queue.get_nowait()
+                if self._in_motion:
+                    await self._end_motion()
+                await self._handle_button(btn)
+
+            shaped = self._get_shaped_motion(now)
+            if shaped is None:
+                if self._in_motion:
+                    await self._end_motion()
+                continue
+
+            if not self._in_motion:
+                await self._begin_motion()
+
+            await self._step_motion(shaped, dt)
 
     @staticmethod
-    def get_affine_pivot_matrices(model_extents):
-        min_pt = np.array(model_extents[0:3], dtype=np.float32)
-        max_pt = np.array(model_extents[3:6], dtype=np.float32)
-        pivot = (min_pt + max_pt) * 0.5
+    def _extents_center_and_diag(extents: list[float]) -> tuple[np.ndarray, float]:
+        """Compute the 3D center point and clamped bounding-box diagonal of a 6-element extents list."""
+        min_pt = np.array(extents[0:3], dtype=np.float32)
+        max_pt = np.array(extents[3:6], dtype=np.float32)
+        center = (min_pt + max_pt) * 0.5
+        diag = float(np.linalg.norm(max_pt - min_pt))
+        return center, max(diag, 1e-3)
 
+    @staticmethod
+    def get_affine_pivot_matrices(pivot: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return (+pivot, -pivot) 4x4 row-vector translation matrices for orbiting around `pivot`."""
         pivot_pos = np.eye(4, dtype=np.float32)
         pivot_pos[3, :3] = pivot
         pivot_neg = np.eye(4, dtype=np.float32)
         pivot_neg[3, :3] = -pivot
         return pivot_pos, pivot_neg
 
-    async def update_client(self, event: MotionEvent | ButtonEvent):
-        """
-        This send mouse events over to the client. Currently just a few properties are used but more are avaialable:
-        view.target, view.constructionPlane, view.extents, view.affine, view.perspective, model.extents, selection.empty, selection.extents, hit.lookat, views.front
+    async def _handle_button(self, _event: ButtonEvent):
+        """Reset the client camera to the front view framed to the model extents."""
+        model_extents, front_view = await asyncio.gather(
+            self.remote_read("model.extents"),
+            self.remote_read("views.front"),
+        )
+        await self.remote_write("view.affine", front_view)
+        await self.remote_write("view.extents", [c * 1.2 for c in model_extents])
 
-        """
-        model_extents = await self.remote_read("model.extents")
+    async def _begin_motion(self):
+        """Read scene state once at the start of a motion gesture (matching NavLib behavior)."""
+        model_extents, perspective, affine_flat, view_extents, rotatable, selection_empty = await asyncio.gather(
+            self.remote_read("model.extents"),
+            self.remote_read("view.perspective"),
+            self.remote_read("view.affine"),
+            self.remote_read_optional("view.extents", None),
+            self.remote_read_optional("view.rotatable", True),
+            self.remote_read_optional("selection.empty", True),
+        )
 
-        if isinstance(event, ButtonEvent):
-            await self.remote_write("view.affine", await self.remote_read("views.front"))
-            await self.remote_write("view.extents", [c * 1.2 for c in model_extents])
-            return
+        pivot, model_diag = self._extents_center_and_diag(model_extents)
+        if not selection_empty:
+            sel_extents = await self.remote_read_optional("selection.extents", None)
+            if sel_extents and len(sel_extents) >= 6:
+                pivot, _ = self._extents_center_and_diag(sel_extents)
 
-        # 1) pull down the current extents and model matrix
-        perspective = await self.remote_read("view.perspective")
-        curr_affine = np.asarray(await self.remote_read("view.affine"), dtype=np.float32).reshape(4, 4)
+        self._curr_affine = np.asarray(affine_flat, dtype=np.float32).reshape(4, 4)
+        self._perspective = bool(perspective)
+        self._rotatable = bool(rotatable)
+        self._view_extents = list(view_extents) if view_extents is not None else None
+        self._pivot = pivot
+        self._model_diag = model_diag
+        self._in_motion = True
 
-        # This (transpose of top left quadrant) is the correct way to get the rotation matrix of the camera but it is unstable.. Either of the below methods works fine though.
-        R_cam = curr_affine[:3, :3].T
-        # cam2world = np.linalg.inv(curr_affine)
-        # R_cam = cam2world[:3, :3]
-        U, _, Vt = np.linalg.svd(R_cam)
-        R_cam = U @ Vt
+        await self.remote_write("motion", True)
 
-        # 2) Seperately calculate rotation and translation matrices
-        angles = np.array([event.pitch, event.yaw, -event.roll]) * 0.02
-        R_delta_cam = transform.Rotation.from_euler("xyz", angles, degrees=True).as_matrix()
-        R_world = R_cam @ R_delta_cam @ R_cam.T
+    async def _end_motion(self):
+        """Finalize motion gesture so Onshape exits interactive motion mode."""
+        self._in_motion = False
+        self._curr_affine = None
+        self._view_extents = None
+        await self.remote_write("motion", False)
 
-        rot_delta = np.eye(4, dtype=np.float32)
-        rot_delta[:3, :3] = R_world
-        trans_delta = np.eye(4, dtype=np.float32)
-        trans_delta[3, :3] = np.array([-event.x, -event.z, event.y], dtype=np.float32) * 0.0005
+    async def _step_motion(self, shaped: tuple[float, float, float, float, float, float], dt: float):
+        """Integrate camera transform locally and push only the updated view state."""
+        assert self._curr_affine is not None
+        sx, sy, sz, spitch, syaw, sroll = shaped
+        cfg = self.config
 
-        # 3) Apply changes to the ModelViewProjection matrix
-        pivot_pos, pivot_neg = self.get_affine_pivot_matrices(model_extents)
-        new_affine = trans_delta @ curr_affine @ (pivot_neg @ rot_delta @ pivot_pos)
+        curr_affine = self._curr_affine
+        R_cam = orthonormalize(curr_affine[:3, :3].T)
 
-        # Write back changes and optionally update extents if the projection is orthographic!
-        if not perspective:
-            extents = await self.remote_read("view.extents")
-            zoom_delta = event.y * 0.0002
-            scale = 1.0 + zoom_delta
-            new_extents = [c * scale for c in extents]
-            await self.remote_write("motion", True)
-            await self.remote_write("view.extents", new_extents)
+        # 1) Rotation around pivot (locked when view.rotatable is False, e.g. 2D sketches)
+        if self._rotatable and (spitch or syaw or sroll):
+            rot_scale = cfg.base_rot_deg_per_sec * cfg.sensitivity * cfg.rot_sensitivity * dt
+            angles = np.array([spitch, syaw, -sroll], dtype=np.float64) * rot_scale
+            R_delta_cam = transform.Rotation.from_euler("xyz", angles, degrees=True).as_matrix()
+            R_world = R_cam @ R_delta_cam @ R_cam.T
+            rot_delta = np.eye(4, dtype=np.float32)
+            rot_delta[:3, :3] = R_world.astype(np.float32)
+            pivot_pos, pivot_neg = self.get_affine_pivot_matrices(self._pivot)
+            pivot_rot = pivot_neg @ rot_delta @ pivot_pos
         else:
-            await self.remote_write("motion", True)
+            pivot_rot = np.eye(4, dtype=np.float32)
+
+        # 2) Scene-scaled translation (pan / perspective dolly)
+        if not self._perspective and self._view_extents is not None:
+            view_height = max(abs(self._view_extents[4] - self._view_extents[1]), 1e-4)
+            pan_dist = view_height * cfg.base_pan_screens_per_sec * cfg.sensitivity * cfg.pan_sensitivity * dt
+            # In orthographic mode, zoom is handled via view.extents so Z-translation is 0
+            trans_vec = np.array([-sx, -sz, 0.0], dtype=np.float32) * pan_dist
+        else:
+            cam_dist = float(np.linalg.norm(curr_affine[3, :3] - self._pivot))
+            scale_ref = max(cam_dist, self._model_diag * 0.05, 1e-3)
+            pan_dist = scale_ref * cfg.base_pan_screens_per_sec * cfg.sensitivity * cfg.pan_sensitivity * dt
+            zoom_dist = scale_ref * cfg.base_pan_screens_per_sec * cfg.sensitivity * cfg.zoom_sensitivity * dt
+            trans_vec = np.array([-sx * pan_dist, -sz * pan_dist, sy * zoom_dist], dtype=np.float32)
+
+        trans_delta = np.eye(4, dtype=np.float32)
+        trans_delta[3, :3] = trans_vec
+
+        # 3) Apply transform and keep rotation block orthonormal
+        new_affine = trans_delta @ curr_affine @ pivot_rot
+        new_affine[:3, :3] = orthonormalize(new_affine[:3, :3]).astype(np.float32)
+        self._curr_affine = new_affine
+
+        # 4) Write back updated view inside a NavLib transaction (so Onshape commits & renders each frame)
+        self._tx_id += 1
+        in_tx = await self.remote_write_optional("transaction", self._tx_id)
+
+        if not self._perspective and self._view_extents is not None and sy != 0.0:
+            zoom_factor = math.exp(sy * cfg.base_zoom_rate_per_sec * cfg.sensitivity * cfg.zoom_sensitivity * dt)
+            ext = self._view_extents
+            self._view_extents = [
+                ext[0] * zoom_factor,
+                ext[1] * zoom_factor,
+                ext[2],
+                ext[3] * zoom_factor,
+                ext[4] * zoom_factor,
+                ext[5],
+            ]
+            await self.remote_write("view.extents", self._view_extents)
+
         await self.remote_write("view.affine", new_affine.reshape(-1).tolist())
+
+        if in_tx:
+            await self.remote_write_optional("transaction", 0)
 
 
 async def create_mouse_controller(wamp_state_handler: WampSession, spacenav_reader: asyncio.StreamReader) -> Controller:

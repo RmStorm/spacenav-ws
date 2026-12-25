@@ -52,3 +52,17 @@ uv run spacenav-ws serve --hot-reload
 ```
 
 This starts the server with Uvicorn's `code watching / hot reload` feature enabled. When making changes the server restarts and any websocket state is nuked, however, Onshape should immediately reconnect automatically! This makes for a very smooth and fast iteration workflow.
+
+### Running tests
+
+Unit tests are written with `pytest` (included in the `dev` dependency group):
+
+```bash
+uv run pytest
+```
+
+For verbose output:
+
+```bash
+uv run pytest -v
+```

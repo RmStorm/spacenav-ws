@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import struct
 from pathlib import Path
 
@@ -65,6 +66,7 @@ def homepage():
 
 
 async def get_mouse_event_generator():
+    """Yield SpaceMouse motion and button events formatted as Server-Sent Events (SSE)."""
     reader, _ = await get_async_spacenav_socket_reader()
     while True:
         mouse_event = await reader.readexactly(32)
@@ -92,8 +94,26 @@ async def nlproxy(ws: WebSocket):
 
 
 @cli.command()
-def serve(host: str = "127.51.68.120", port: int = 8181, hot_reload: bool = False):
+def serve(
+    host: str = "127.51.68.120",
+    port: int = 8181,
+    hot_reload: bool = False,
+    sensitivity: float = 1.0,
+    rot_sensitivity: float = 1.0,
+    pan_sensitivity: float = 1.0,
+    zoom_sensitivity: float = 1.0,
+    deadzone: int = 15,
+    exponent: float = 2.3,
+    fps: int = 60,
+):
     """Start the server that sends spacenav to browser based applications like onshape"""
+    os.environ["SPACENAV_SENSITIVITY"] = str(sensitivity)
+    os.environ["SPACENAV_ROT_SENSITIVITY"] = str(rot_sensitivity)
+    os.environ["SPACENAV_PAN_SENSITIVITY"] = str(pan_sensitivity)
+    os.environ["SPACENAV_ZOOM_SENSITIVITY"] = str(zoom_sensitivity)
+    os.environ["SPACENAV_DEADZONE"] = str(deadzone)
+    os.environ["SPACENAV_EXPONENT"] = str(exponent)
+    os.environ["SPACENAV_FPS"] = str(fps)
     logging.warning(f"Navigate to: https://{host}:{port} You should be prompted to add the cert as an exception to your browser!!")
     uvicorn.run(
         "spacenav_ws.main:app", host=host, port=port, ws="auto", ssl_certfile=CERT_FILE, ssl_keyfile=KEY_FILE, log_level="info", reload=hot_reload
