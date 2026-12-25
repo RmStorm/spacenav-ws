@@ -509,6 +509,19 @@ def test_button_mapping_actions_and_validation():
         with pytest.raises(ValueError):
             cfg.update({"button_mappings": {"0": "invalid_action"}})
 
+        # fit_iso positions camera in Top-Right-Front (+X, +Y, +Z) octant relative to front view
+        cfg.update({"button_mappings": {"0": "fit_iso"}})
+        sess.props["model.extents"] = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]
+        sess.writes.clear()
+        await ctrl._handle_button(ButtonEvent(button_id=0, pressed=True))
+        iso_affine = np.asarray([v for k, v in sess.writes if k == "view.affine"][-1]).reshape(4, 4)
+        R = iso_affine[:3, :3]
+        assert np.allclose(R.T @ R, np.eye(3), atol=1e-5)
+        assert np.linalg.det(R) == pytest.approx(1.0, abs=1e-5)
+        cam_dir = iso_affine[3, :3] / np.linalg.norm(iso_affine[3, :3])
+        expected = np.array([1.0, 1.0, 1.0]) / np.sqrt(3.0)
+        assert np.allclose(cam_dir, expected, atol=1e-5)
+
     asyncio.run(run())
 
 

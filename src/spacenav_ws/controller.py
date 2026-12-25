@@ -15,7 +15,7 @@ from spacenav_ws.spacenav import MotionEvent, ButtonEvent, from_message
 from spacenav_ws.wamp import WampSession, Prefix, Call, Subscribe, CallResult
 
 SPACENAV_MAX_AXIS = 350.0
-BUTTON_ACTIONS = ("fit_front", "fit", "toggle_rotation_lock", "toggle_dominant", "none")
+BUTTON_ACTIONS = ("fit_front", "fit_iso", "fit", "toggle_rotation_lock", "toggle_dominant", "none")
 DEFAULT_BUTTON_MAPPINGS: dict[str, str] = {"0": "fit_front", "1": "toggle_rotation_lock"}
 TUNABLE_FIELDS = (
     "sensitivity",
@@ -450,6 +450,21 @@ class Controller:
         if in_tx:
             await self.remote_write_optional("transaction", 0)
 
+    @staticmethod
+    def _isometric_affine(front_affine: np.ndarray) -> np.ndarray:
+        """Build a Top-Right-Front isometric camera orientation matrix relative to `front_affine`."""
+        back_local = np.array([1.0, 1.0, 1.0], dtype=np.float64)
+        back_local /= np.linalg.norm(back_local)
+        right_local = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float64), back_local)
+        right_local /= np.linalg.norm(right_local)
+        up_local = np.cross(back_local, right_local)
+
+        iso_local = np.vstack([right_local, up_local, back_local])
+        front_rot = orthonormalize(front_affine[:3, :3])
+        iso_affine = np.eye(4, dtype=np.float32)
+        iso_affine[:3, :3] = (iso_local @ front_rot).astype(np.float32)
+        return iso_affine
+
     async def _handle_button(self, event: ButtonEvent):
         """Execute the configured action for a pressed SpaceMouse hardware button."""
         action = self.config.button_mappings.get(str(event.button_id), "none")
@@ -463,8 +478,8 @@ class Controller:
             self._dominant_mode = not self._dominant_mode
             logging.info("Dominant-axis mode %s", "enabled" if self._dominant_mode else "disabled")
             return
-        if action in ("fit_front", "fit"):
-            affine_prop = "views.front" if action == "fit_front" else "view.affine"
+        if action in ("fit_front", "fit_iso", "fit"):
+            affine_prop = "views.front" if action in ("fit_front", "fit_iso") else "view.affine"
             model_extents, perspective, affine_flat, view_extents = await asyncio.gather(
                 self.remote_read("model.extents"),
                 self.remote_read("view.perspective"),
@@ -472,6 +487,8 @@ class Controller:
                 self.remote_read_optional("view.extents", None),
             )
             base_affine = np.asarray(affine_flat, dtype=np.float32).reshape(4, 4)
+            if action == "fit_iso":
+                base_affine = self._isometric_affine(base_affine)
             await self._fit_camera(base_affine, model_extents, bool(perspective), view_extents)
 
     async def _raycast_pivot(
