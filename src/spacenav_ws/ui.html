@@ -169,6 +169,31 @@
       font-weight: 600;
     }
 
+    details.sub-controls {
+      margin: -0.35rem 0 0.9rem;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+    }
+
+    details.sub-controls summary {
+      cursor: pointer;
+      font-size: 0.84rem;
+      color: var(--muted);
+      user-select: none;
+    }
+
+    details.sub-controls[open] summary {
+      margin-bottom: 0.7rem;
+      color: var(--text);
+    }
+
+    .control.per-axis-active input {
+      opacity: 0.4;
+      pointer-events: none;
+    }
+
     .control input[type="range"] {
       grid-column: 1 / -1;
       width: 100%;
@@ -254,17 +279,50 @@
             <input type="range" id="sensitivity" name="sensitivity" min="0.1" max="6.0" step="0.05">
           </div>
 
-          <div class="control">
+          <div id="rot-overall-control" class="control">
             <label for="rot_sensitivity">Rotation Sensitivity</label>
             <input type="number" id="rot_sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Rotation Sensitivity value">
             <input type="range" id="rot_sensitivity" name="rot_sensitivity" min="0.1" max="6.0" step="0.05">
           </div>
 
-          <div class="control">
+          <details id="rot-axes-details" class="sub-controls">
+            <summary>Per-axis rotation (Pitch / Yaw / Roll)</summary>
+            <div class="control">
+              <label for="pitch_sensitivity">Pitch (Tilt)</label>
+              <input type="number" id="pitch_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Pitch Sensitivity value">
+              <input type="range" id="pitch_sensitivity" name="pitch_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+            <div class="control">
+              <label for="yaw_sensitivity">Yaw (Spin)</label>
+              <input type="number" id="yaw_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Yaw Sensitivity value">
+              <input type="range" id="yaw_sensitivity" name="yaw_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+            <div class="control">
+              <label for="roll_sensitivity">Roll (Twist)</label>
+              <input type="number" id="roll_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Roll Sensitivity value">
+              <input type="range" id="roll_sensitivity" name="roll_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+          </details>
+
+          <div id="pan-overall-control" class="control">
             <label for="pan_sensitivity">Pan Sensitivity</label>
             <input type="number" id="pan_sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Pan Sensitivity value">
             <input type="range" id="pan_sensitivity" name="pan_sensitivity" min="0.1" max="6.0" step="0.05">
           </div>
+
+          <details id="pan-axes-details" class="sub-controls">
+            <summary>Per-axis pan (Horizontal / Vertical)</summary>
+            <div class="control">
+              <label for="pan_x_sensitivity">Horizontal (X)</label>
+              <input type="number" id="pan_x_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Horizontal Pan Sensitivity value">
+              <input type="range" id="pan_x_sensitivity" name="pan_x_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+            <div class="control">
+              <label for="pan_y_sensitivity">Vertical (Y)</label>
+              <input type="number" id="pan_y_sensitivity-num" min="0.0" max="6.0" step="0.05" aria-label="Vertical Pan Sensitivity value">
+              <input type="range" id="pan_y_sensitivity" name="pan_y_sensitivity" min="0.0" max="6.0" step="0.05">
+            </div>
+          </details>
 
           <div class="control">
             <label for="zoom_sensitivity">Zoom Sensitivity</label>
@@ -343,7 +401,36 @@
   </main>
 
   <script>
-    const FIELDS = ["sensitivity", "rot_sensitivity", "pan_sensitivity", "zoom_sensitivity", "deadzone", "exponent", "fps"];
+    const FIELDS = [
+      "sensitivity",
+      "rot_sensitivity",
+      "pitch_sensitivity",
+      "yaw_sensitivity",
+      "roll_sensitivity",
+      "pan_sensitivity",
+      "pan_x_sensitivity",
+      "pan_y_sensitivity",
+      "zoom_sensitivity",
+      "deadzone",
+      "exponent",
+      "fps",
+    ];
+    const AXIS_GROUPS = [
+      {
+        overall: "rot_sensitivity",
+        flag: "rot_per_axis",
+        overallEl: document.getElementById("rot-overall-control"),
+        detailsEl: document.getElementById("rot-axes-details"),
+        axes: ["pitch_sensitivity", "yaw_sensitivity", "roll_sensitivity"],
+      },
+      {
+        overall: "pan_sensitivity",
+        flag: "pan_per_axis",
+        overallEl: document.getElementById("pan-overall-control"),
+        detailsEl: document.getElementById("pan-axes-details"),
+        axes: ["pan_x_sensitivity", "pan_y_sensitivity"],
+      },
+    ];
     const MAX_AXIS = 350;
     const MAX_OUTPUT = 6.0;
     const statusEl = document.getElementById("status");
@@ -403,19 +490,35 @@
       }
     }
 
+    function setFieldValue(field, value) {
+      const range = document.getElementById(field);
+      const num = document.getElementById(`${field}-num`);
+      range.value = value;
+      num.value = value;
+      updateProgressVar(range);
+    }
+
+    function setOverallDisabled(group, disabled) {
+      group.overallEl.classList.toggle("per-axis-active", disabled);
+      document.getElementById(group.overall).disabled = disabled;
+      document.getElementById(`${group.overall}-num`).disabled = disabled;
+    }
+
     function applyConfigToForm(cfg) {
       for (const field of FIELDS) {
-        const range = document.getElementById(field);
-        const num = document.getElementById(`${field}-num`);
         if (cfg[field] !== undefined) {
-          range.value = cfg[field];
-          num.value = cfg[field];
-          updateProgressVar(range);
+          setFieldValue(field, cfg[field]);
         }
       }
       const bm = cfg.button_mappings || {};
       if (bm["0"] !== undefined) document.getElementById("button_0").value = bm["0"];
       if (bm["1"] !== undefined) document.getElementById("button_1").value = bm["1"];
+
+      for (const group of AXIS_GROUPS) {
+        const enabled = Boolean(cfg[group.flag]);
+        group.detailsEl.open = enabled;
+        setOverallDisabled(group, enabled);
+      }
       drawCurve();
     }
 
@@ -424,6 +527,9 @@
       for (const field of FIELDS) {
         const val = Number(document.getElementById(field).value);
         cfg[field] = (field === "deadzone" || field === "fps") ? Math.round(val) : val;
+      }
+      for (const group of AXIS_GROUPS) {
+        cfg[group.flag] = group.detailsEl.open;
       }
       cfg.button_mappings = {
         "0": document.getElementById("button_0").value,
@@ -474,6 +580,14 @@
 
     for (const btnId of ["button_0", "button_1"]) {
       document.getElementById(btnId).addEventListener("change", scheduleSave);
+    }
+
+    for (const group of AXIS_GROUPS) {
+      group.detailsEl.addEventListener("toggle", () => {
+        if (group.detailsEl.open === group.overallEl.classList.contains("per-axis-active")) return;
+        setOverallDisabled(group, group.detailsEl.open);
+        scheduleSave();
+      });
     }
 
     document.getElementById("reset-btn").addEventListener("click", async () => {

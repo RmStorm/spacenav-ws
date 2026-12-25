@@ -42,7 +42,14 @@ class ConfigUpdate(BaseModel):
 
     sensitivity: float | None = None
     rot_sensitivity: float | None = None
+    rot_per_axis: bool | None = None
+    pitch_sensitivity: float | None = None
+    yaw_sensitivity: float | None = None
+    roll_sensitivity: float | None = None
     pan_sensitivity: float | None = None
+    pan_per_axis: bool | None = None
+    pan_x_sensitivity: float | None = None
+    pan_y_sensitivity: float | None = None
     zoom_sensitivity: float | None = None
     deadzone: int | None = None
     exponent: float | None = None
@@ -59,7 +66,11 @@ async def get_info():
 @app.get("/")
 def homepage():
     """Serve the interactive SpaceMouse tuning UI and live event stream."""
-    return HTMLResponse(content=UI_FILE.read_text(encoding="utf-8"), status_code=200)
+    return HTMLResponse(
+        content=UI_FILE.read_text(encoding="utf-8"),
+        status_code=200,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/config")
@@ -141,7 +152,12 @@ def serve(
     ssl_keyfile: Path = KEY_FILE,
     sensitivity: float | None = None,
     rot_sensitivity: float | None = None,
+    pitch_sensitivity: float | None = None,
+    yaw_sensitivity: float | None = None,
+    roll_sensitivity: float | None = None,
     pan_sensitivity: float | None = None,
+    pan_x_sensitivity: float | None = None,
+    pan_y_sensitivity: float | None = None,
     zoom_sensitivity: float | None = None,
     deadzone: int | None = None,
     exponent: float | None = None,
@@ -152,7 +168,14 @@ def serve(
     cli_overrides = {
         "SPACENAV_SENSITIVITY": sensitivity,
         "SPACENAV_ROT_SENSITIVITY": rot_sensitivity,
+        "SPACENAV_ROT_PER_AXIS": True if any(v is not None for v in (pitch_sensitivity, yaw_sensitivity, roll_sensitivity)) else None,
+        "SPACENAV_PITCH_SENSITIVITY": pitch_sensitivity,
+        "SPACENAV_YAW_SENSITIVITY": yaw_sensitivity,
+        "SPACENAV_ROLL_SENSITIVITY": roll_sensitivity,
         "SPACENAV_PAN_SENSITIVITY": pan_sensitivity,
+        "SPACENAV_PAN_PER_AXIS": True if any(v is not None for v in (pan_x_sensitivity, pan_y_sensitivity)) else None,
+        "SPACENAV_PAN_X_SENSITIVITY": pan_x_sensitivity,
+        "SPACENAV_PAN_Y_SENSITIVITY": pan_y_sensitivity,
         "SPACENAV_ZOOM_SENSITIVITY": zoom_sensitivity,
         "SPACENAV_DEADZONE": deadzone,
         "SPACENAV_EXPONENT": exponent,

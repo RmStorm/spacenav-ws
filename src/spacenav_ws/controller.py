@@ -20,7 +20,14 @@ DEFAULT_BUTTON_MAPPINGS: dict[str, str] = {"0": "fit_front", "1": "toggle_rotati
 TUNABLE_FIELDS = (
     "sensitivity",
     "rot_sensitivity",
+    "rot_per_axis",
+    "pitch_sensitivity",
+    "yaw_sensitivity",
+    "roll_sensitivity",
     "pan_sensitivity",
+    "pan_per_axis",
+    "pan_x_sensitivity",
+    "pan_y_sensitivity",
     "zoom_sensitivity",
     "deadzone",
     "exponent",
@@ -45,7 +52,14 @@ class ControllerConfig:
 
     sensitivity: float = 1.0
     rot_sensitivity: float = 1.0
+    rot_per_axis: bool = False
+    pitch_sensitivity: float = 1.0
+    yaw_sensitivity: float = 1.0
+    roll_sensitivity: float = 1.0
     pan_sensitivity: float = 1.0
+    pan_per_axis: bool = False
+    pan_x_sensitivity: float = 1.0
+    pan_y_sensitivity: float = 1.0
     zoom_sensitivity: float = 1.0
     deadzone: int = 15
     exponent: float = 2.3
@@ -80,6 +94,12 @@ class ControllerConfig:
                         raise ValueError(f"Unknown button action {action_str!r}; expected one of {BUTTON_ACTIONS}")
                     validated[str(btn_id)] = action_str
                 self.button_mappings = validated
+            elif key in ("rot_per_axis", "pan_per_axis"):
+                if isinstance(raw_val, str):
+                    val = raw_val.strip().lower() in ("1", "true", "yes", "on")
+                else:
+                    val = bool(raw_val)
+                setattr(self, key, val)
             elif key in ("deadzone", "fps"):
                 val = int(raw_val)
                 if key == "deadzone" and not (0 <= val < int(SPACENAV_MAX_AXIS)):
@@ -89,8 +109,10 @@ class ControllerConfig:
                 setattr(self, key, val)
             else:
                 val = float(raw_val)
-                if not math.isfinite(val) or val <= 0.0:
-                    raise ValueError(f"{key} must be a positive finite number")
+                allow_zero = key in ("pitch_sensitivity", "yaw_sensitivity", "roll_sensitivity", "pan_x_sensitivity", "pan_y_sensitivity")
+                min_ok = val >= 0.0 if allow_zero else val > 0.0
+                if not math.isfinite(val) or not min_ok:
+                    raise ValueError(f"{key} must be a valid finite number")
                 setattr(self, key, val)
 
     def save(self, path: Path | None = None) -> Path:
@@ -107,7 +129,14 @@ class ControllerConfig:
         env_map = {
             "SPACENAV_SENSITIVITY": "sensitivity",
             "SPACENAV_ROT_SENSITIVITY": "rot_sensitivity",
+            "SPACENAV_ROT_PER_AXIS": "rot_per_axis",
+            "SPACENAV_PITCH_SENSITIVITY": "pitch_sensitivity",
+            "SPACENAV_YAW_SENSITIVITY": "yaw_sensitivity",
+            "SPACENAV_ROLL_SENSITIVITY": "roll_sensitivity",
             "SPACENAV_PAN_SENSITIVITY": "pan_sensitivity",
+            "SPACENAV_PAN_PER_AXIS": "pan_per_axis",
+            "SPACENAV_PAN_X_SENSITIVITY": "pan_x_sensitivity",
+            "SPACENAV_PAN_Y_SENSITIVITY": "pan_y_sensitivity",
             "SPACENAV_ZOOM_SENSITIVITY": "zoom_sensitivity",
             "SPACENAV_DEADZONE": "deadzone",
             "SPACENAV_EXPONENT": "exponent",
@@ -134,7 +163,14 @@ class ControllerConfig:
         env_map = {
             "SPACENAV_SENSITIVITY": "sensitivity",
             "SPACENAV_ROT_SENSITIVITY": "rot_sensitivity",
+            "SPACENAV_ROT_PER_AXIS": "rot_per_axis",
+            "SPACENAV_PITCH_SENSITIVITY": "pitch_sensitivity",
+            "SPACENAV_YAW_SENSITIVITY": "yaw_sensitivity",
+            "SPACENAV_ROLL_SENSITIVITY": "roll_sensitivity",
             "SPACENAV_PAN_SENSITIVITY": "pan_sensitivity",
+            "SPACENAV_PAN_PER_AXIS": "pan_per_axis",
+            "SPACENAV_PAN_X_SENSITIVITY": "pan_x_sensitivity",
+            "SPACENAV_PAN_Y_SENSITIVITY": "pan_y_sensitivity",
             "SPACENAV_ZOOM_SENSITIVITY": "zoom_sensitivity",
             "SPACENAV_DEADZONE": "deadzone",
             "SPACENAV_EXPONENT": "exponent",
@@ -532,8 +568,17 @@ class Controller:
 
         # 1) Rotation around pivot (locked when rotation_locked or view.rotatable is False)
         if self._rotatable and not self._rotation_locked and (spitch or syaw or sroll):
-            rot_scale = cfg.base_rot_deg_per_sec * cfg.sensitivity * cfg.rot_sensitivity * dt
-            angles = np.array([spitch, syaw, -sroll], dtype=np.float64) * rot_scale
+            rot_base = cfg.base_rot_deg_per_sec * cfg.sensitivity * dt
+            if cfg.rot_per_axis:
+                angles = (
+                    np.array(
+                        [spitch * cfg.pitch_sensitivity, syaw * cfg.yaw_sensitivity, -sroll * cfg.roll_sensitivity],
+                        dtype=np.float64,
+                    )
+                    * rot_base
+                )
+            else:
+                angles = np.array([spitch, syaw, -sroll], dtype=np.float64) * (rot_base * cfg.rot_sensitivity)
             R_delta_cam = transform.Rotation.from_euler("xyz", angles, degrees=True).as_matrix()
             R_world = R_cam @ R_delta_cam @ R_cam.T
             rot_delta = np.eye(4, dtype=np.float32)
@@ -544,17 +589,22 @@ class Controller:
             pivot_rot = np.eye(4, dtype=np.float32)
 
         # 2) Scene-scaled translation (pan / perspective dolly)
+        pan_x_mult = cfg.pan_x_sensitivity if cfg.pan_per_axis else cfg.pan_sensitivity
+        pan_y_mult = cfg.pan_y_sensitivity if cfg.pan_per_axis else cfg.pan_sensitivity
         if not self._perspective and self._view_extents is not None:
             view_height = max(abs(self._view_extents[4] - self._view_extents[1]), 1e-4)
-            pan_dist = view_height * cfg.base_pan_screens_per_sec * cfg.sensitivity * cfg.pan_sensitivity * dt
+            pan_base = view_height * cfg.base_pan_screens_per_sec * cfg.sensitivity * dt
             # In orthographic mode, zoom is handled via view.extents so Z-translation is 0
-            trans_vec = np.array([-sx, -sz, 0.0], dtype=np.float32) * pan_dist
+            trans_vec = np.array([-sx * pan_x_mult, -sz * pan_y_mult, 0.0], dtype=np.float32) * pan_base
         else:
             cam_dist = float(np.linalg.norm(curr_affine[3, :3] - self._pivot))
             scale_ref = max(cam_dist, self._model_diag * 0.05, 1e-3)
-            pan_dist = scale_ref * cfg.base_pan_screens_per_sec * cfg.sensitivity * cfg.pan_sensitivity * dt
+            pan_base = scale_ref * cfg.base_pan_screens_per_sec * cfg.sensitivity * dt
             zoom_dist = scale_ref * cfg.base_pan_screens_per_sec * cfg.sensitivity * cfg.zoom_sensitivity * dt
-            trans_vec = np.array([-sx * pan_dist, -sz * pan_dist, sy * zoom_dist], dtype=np.float32)
+            trans_vec = np.array(
+                [-sx * pan_base * pan_x_mult, -sz * pan_base * pan_y_mult, sy * zoom_dist],
+                dtype=np.float32,
+            )
 
         trans_delta = np.eye(4, dtype=np.float32)
         trans_delta[3, :3] = trans_vec

@@ -510,3 +510,51 @@ def test_button_mapping_actions_and_validation():
             cfg.update({"button_mappings": {"0": "invalid_action"}})
 
     asyncio.run(run())
+
+
+def test_per_axis_rotation_sensitivity_and_zero_roll():
+    async def run():
+        sess = MockSession()
+        cfg = ControllerConfig(fps=60, rot_per_axis=True, pitch_sensitivity=2.0, yaw_sensitivity=0.5, roll_sensitivity=0.0)
+        ctrl, _ = _make_controller(sess, cfg=cfg)
+
+        await ctrl._begin_motion()
+        # Roll only with roll_sensitivity=0.0 should leave orientation unchanged
+        await ctrl._step_motion((0.0, 0.0, 0.0, 0.0, 0.0, 0.8), dt=1 / 60)
+        assert np.allclose(ctrl._curr_affine[:3, :3], np.eye(3), atol=1e-6)
+
+        # Pitch with pitch_sensitivity=2.0 should rotate around X
+        await ctrl._step_motion((0.0, 0.0, 0.0, 0.5, 0.0, 0.0), dt=1 / 60)
+        assert not np.allclose(ctrl._curr_affine[:3, :3], np.eye(3), atol=1e-4)
+
+        # When rot_per_axis is False, per-axis values remain stored but dormant (roll works via rot_sensitivity)
+        cfg.rot_per_axis = False
+        await ctrl._end_motion()
+        await ctrl._begin_motion()
+        await ctrl._step_motion((0.0, 0.0, 0.0, 0.0, 0.0, 0.8), dt=1 / 60)
+        assert not np.allclose(ctrl._curr_affine[:3, :3], np.eye(3), atol=1e-4)
+        assert cfg.roll_sensitivity == pytest.approx(0.0)
+
+    asyncio.run(run())
+
+
+def test_per_axis_pan_sensitivity_and_zero_vertical():
+    async def run():
+        sess = MockSession()
+        cfg = ControllerConfig(fps=60, pan_per_axis=True, pan_x_sensitivity=2.0, pan_y_sensitivity=0.0)
+        ctrl, _ = _make_controller(sess, cfg=cfg)
+
+        await ctrl._begin_motion()
+        await ctrl._step_motion((0.5, 0.0, 0.8, 0.0, 0.0, 0.0), dt=1 / 60)
+        assert ctrl._curr_affine[3, 0] != pytest.approx(0.0)
+        assert ctrl._curr_affine[3, 1] == pytest.approx(0.0)
+
+        # When pan_per_axis is False, pan_y_sensitivity=0.0 is dormant and vertical pan uses pan_sensitivity
+        cfg.pan_per_axis = False
+        await ctrl._end_motion()
+        await ctrl._begin_motion()
+        await ctrl._step_motion((0.0, 0.0, 0.8, 0.0, 0.0, 0.0), dt=1 / 60)
+        assert ctrl._curr_affine[3, 1] != pytest.approx(0.0)
+        assert cfg.pan_y_sensitivity == pytest.approx(0.0)
+
+    asyncio.run(run())
