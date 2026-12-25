@@ -37,6 +37,27 @@ uvx spacenav-ws@latest serve
 ```
 Now open: [https://127.51.68.120:8181](https://127.51.68.120:8181). When prompted, add a browser exception for the self‑signed cert.
 
+> **Optional — avoid Chrome's "Not secure" warning on `cad.onshape.com` with `mkcert`:**
+>
+> Accepting a self-signed certificate exception causes Chrome to mark `cad.onshape.com` as "Not secure" because the page opens a WebSocket to an untrusted cert. To use a locally trusted certificate instead, generate one with [mkcert](https://github.com/FiloSottile/mkcert) (on Fedora: `sudo dnf install mkcert nss-tools`):
+>
+> ```bash
+> mkcert -install
+> mkdir -p ~/.local/share/spacenav-ws
+> mkcert \
+>   -cert-file ~/.local/share/spacenav-ws/ip.crt \
+>   -key-file ~/.local/share/spacenav-ws/ip.key \
+>   127.51.68.120
+> ```
+>
+> Then pass the cert and key to `spacenav-ws serve` (and restart Chrome once after `mkcert -install`):
+>
+> ```bash
+> uv run spacenav-ws serve \
+>   --ssl-certfile ~/.local/share/spacenav-ws/ip.crt \
+>   --ssl-keyfile ~/.local/share/spacenav-ws/ip.key
+> ```
+
 3. **Install Tampermonkey and add the userscript**
 
 Install [Tampermonkey](https://addons.mozilla.org/en-US/firefox/addon/tampermonkey/?utm_source=addons.mozilla.org&utm_medium=referral&utm_content=search). After installing, click this [link](https://greasyfork.org/en/scripts/533516-onshape-3d-mouse-on-linux-in-page-patch) for one‑click install of the script.

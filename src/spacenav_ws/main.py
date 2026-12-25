@@ -110,6 +110,8 @@ def serve(
     host: str = "127.51.68.120",
     port: int = 8181,
     hot_reload: bool = False,
+    ssl_certfile: Path = CERT_FILE,
+    ssl_keyfile: Path = KEY_FILE,
     sensitivity: float = ControllerConfig.sensitivity,
     rot_sensitivity: float = ControllerConfig.rot_sensitivity,
     pan_sensitivity: float = ControllerConfig.pan_sensitivity,
@@ -127,9 +129,17 @@ def serve(
     os.environ["SPACENAV_DEADZONE"] = str(deadzone)
     os.environ["SPACENAV_EXPONENT"] = str(exponent)
     os.environ["SPACENAV_FPS"] = str(fps)
-    logging.warning(f"Navigate to: https://{host}:{port} You should be prompted to add the cert as an exception to your browser!!")
+    if ssl_certfile == CERT_FILE:
+        logging.warning(f"Navigate to: https://{host}:{port} You should be prompted to add the cert as an exception to your browser!!")
     uvicorn.run(
-        "spacenav_ws.main:app", host=host, port=port, ws="auto", ssl_certfile=CERT_FILE, ssl_keyfile=KEY_FILE, log_level="info", reload=hot_reload
+        "spacenav_ws.main:app",
+        host=host,
+        port=port,
+        ws="auto",
+        ssl_certfile=ssl_certfile,
+        ssl_keyfile=ssl_keyfile,
+        log_level="info",
+        reload=hot_reload,
     )
 
 
