@@ -484,12 +484,20 @@ def test_button_mapping_actions_and_validation():
         assert ctrl._curr_affine[3, 1] == pytest.approx(0.0)
         await ctrl._end_motion()
 
-        # Button 0 fits ortho view while preserving near/far clip planes
+        # Button 0 fits ortho view while preserving near/far clip planes and centering off-origin model
+        sess.props["model.extents"] = [2.0, 4.0, 6.0, 4.0, 6.0, 8.0]  # center=(3, 5, 7), half_size=(1, 1, 1)
         sess.writes.clear()
         await ctrl._handle_button(ButtonEvent(button_id=0, pressed=True))
         ext_writes = [v for k, v in sess.writes if k == "view.extents"]
+        aff_writes = [v for k, v in sess.writes if k == "view.affine"]
         assert len(ext_writes) == 1
         assert ext_writes[0][2] == -1000.0 and ext_writes[0][5] == 1000.0
+        assert ext_writes[0][0] == pytest.approx(-ext_writes[0][3])
+        assert ext_writes[0][1] == pytest.approx(-ext_writes[0][4])
+        cam_pos = np.asarray(aff_writes[-1]).reshape(4, 4)[3, :3]
+        assert cam_pos[0] == pytest.approx(3.0)
+        assert cam_pos[1] == pytest.approx(5.0)
+        assert cam_pos[2] > 7.0
 
         # Button 3 ("none") and unmapped button 9 are no-ops
         sess.writes.clear()
