@@ -15,5 +15,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
 
+      - name: Test
+        run: uv run pytest -v
+
       - name: Build
         run: uv build
