@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse, HTMLResponse
 from pydantic import BaseModel
 from rich.logging import RichHandler
 
-from spacenav_ws.controller import ControllerConfig, create_mouse_controller, get_config_path
+from spacenav_ws.controller import BUTTON_ACTIONS, ControllerConfig, create_mouse_controller, get_config_path
 from spacenav_ws.spacenav import from_message, get_async_spacenav_socket_reader
 from spacenav_ws.wamp import WampSession
 
@@ -47,6 +47,7 @@ class ConfigUpdate(BaseModel):
     deadzone: int | None = None
     exponent: float | None = None
     fps: int | None = None
+    button_mappings: dict[str, str] | None = None
 
 
 @app.get("/3dconnexion/nlproxy")
@@ -67,6 +68,7 @@ def get_config():
     return {
         "config": live_config.to_dict(),
         "defaults": ControllerConfig().to_dict(),
+        "button_actions": list(BUTTON_ACTIONS),
         "config_path": str(get_config_path()),
     }
 

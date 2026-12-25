@@ -451,3 +451,54 @@ def test_web_ui_and_config_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert live_config.to_dict() == defaults
     finally:
         live_config.update(original)
+
+
+def test_button_mapping_actions_and_validation():
+    async def run():
+        sess = MockSession()
+        cfg = ControllerConfig(
+            fps=100,
+            idle_timeout_s=0.05,
+            button_mappings={"0": "fit", "1": "toggle_rotation_lock", "2": "toggle_dominant", "3": "none"},
+        )
+        ctrl, _ = _make_controller(sess, cfg=cfg)
+
+        # Button 1 toggles rotation lock on and off
+        await ctrl._handle_button(ButtonEvent(button_id=1, pressed=True))
+        assert ctrl._rotation_locked is True
+        await ctrl._begin_motion()
+        await ctrl._step_motion((0.5, 0.0, 0.0, 0.8, 0.8, 0.8), dt=1 / 60)
+        assert np.allclose(ctrl._curr_affine[:3, :3], np.eye(3), atol=1e-6)
+        await ctrl._end_motion()
+
+        await ctrl._handle_button(ButtonEvent(button_id=1, pressed=True))
+        assert ctrl._rotation_locked is False
+
+        # Button 2 toggles dominant-axis mode (only strongest axis moves)
+        await ctrl._handle_button(ButtonEvent(button_id=2, pressed=True))
+        assert ctrl._dominant_mode is True
+        await ctrl._begin_motion()
+        await ctrl._step_motion((0.9, 0.2, 0.3, 0.0, 0.0, 0.0), dt=1 / 60)
+        # X moved, Y/Z ignored (so view.extents not written and Z translation is 0)
+        assert ctrl._curr_affine[3, 0] != pytest.approx(0.0)
+        assert ctrl._curr_affine[3, 1] == pytest.approx(0.0)
+        await ctrl._end_motion()
+
+        # Button 0 fits ortho view while preserving near/far clip planes
+        sess.writes.clear()
+        await ctrl._handle_button(ButtonEvent(button_id=0, pressed=True))
+        ext_writes = [v for k, v in sess.writes if k == "view.extents"]
+        assert len(ext_writes) == 1
+        assert ext_writes[0][2] == -1000.0 and ext_writes[0][5] == 1000.0
+
+        # Button 3 ("none") and unmapped button 9 are no-ops
+        sess.writes.clear()
+        await ctrl._handle_button(ButtonEvent(button_id=3, pressed=True))
+        await ctrl._handle_button(ButtonEvent(button_id=9, pressed=True))
+        assert sess.writes == []
+
+        # Invalid action name rejected by validation
+        with pytest.raises(ValueError):
+            cfg.update({"button_mappings": {"0": "invalid_action"}})
+
+    asyncio.run(run())

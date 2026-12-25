@@ -4,7 +4,7 @@ import logging
 import math
 import os
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,18 @@ from spacenav_ws.spacenav import MotionEvent, ButtonEvent, from_message
 from spacenav_ws.wamp import WampSession, Prefix, Call, Subscribe, CallResult
 
 SPACENAV_MAX_AXIS = 350.0
-TUNABLE_FIELDS = ("sensitivity", "rot_sensitivity", "pan_sensitivity", "zoom_sensitivity", "deadzone", "exponent", "fps")
+BUTTON_ACTIONS = ("fit_front", "fit", "toggle_rotation_lock", "toggle_dominant", "none")
+DEFAULT_BUTTON_MAPPINGS: dict[str, str] = {"0": "fit_front", "1": "toggle_rotation_lock"}
+TUNABLE_FIELDS = (
+    "sensitivity",
+    "rot_sensitivity",
+    "pan_sensitivity",
+    "zoom_sensitivity",
+    "deadzone",
+    "exponent",
+    "fps",
+    "button_mappings",
+)
 
 
 def get_config_path() -> Path:
@@ -39,6 +50,7 @@ class ControllerConfig:
     deadzone: int = 15
     exponent: float = 2.3
     fps: int = 60
+    button_mappings: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BUTTON_MAPPINGS))
     idle_timeout_s: float = 0.12
 
     # Base rates at full puck deflection (1.0) with sensitivity=1.0
@@ -46,16 +58,29 @@ class ControllerConfig:
     base_pan_screens_per_sec: float = 1.8
     base_zoom_rate_per_sec: float = 3.0
 
-    def to_dict(self) -> dict[str, float | int]:
+    def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable dictionary of user-tunable parameters."""
-        return {field: getattr(self, field) for field in TUNABLE_FIELDS}
+        return {
+            field_name: dict(getattr(self, field_name)) if field_name == "button_mappings" else getattr(self, field_name)
+            for field_name in TUNABLE_FIELDS
+        }
 
     def update(self, values: dict[str, Any]) -> None:
         """Validate and apply partial parameter updates in place."""
         for key, raw_val in values.items():
             if key not in TUNABLE_FIELDS or raw_val is None:
                 continue
-            if key in ("deadzone", "fps"):
+            if key == "button_mappings":
+                if not isinstance(raw_val, dict):
+                    raise ValueError("button_mappings must be a dict mapping button IDs to action names")
+                validated: dict[str, str] = {}
+                for btn_id, action in raw_val.items():
+                    action_str = str(action)
+                    if action_str not in BUTTON_ACTIONS:
+                        raise ValueError(f"Unknown button action {action_str!r}; expected one of {BUTTON_ACTIONS}")
+                    validated[str(btn_id)] = action_str
+                self.button_mappings = validated
+            elif key in ("deadzone", "fps"):
                 val = int(raw_val)
                 if key == "deadzone" and not (0 <= val < int(SPACENAV_MAX_AXIS)):
                     raise ValueError(f"deadzone must be in [0, {int(SPACENAV_MAX_AXIS) - 1}]")
@@ -184,6 +209,8 @@ class Controller:
         # Active motion-gesture state (fetched once on motion start, integrated locally at 60 Hz)
         self._in_motion: bool = False
         self._tx_id: int = 0
+        self._rotation_locked: bool = False
+        self._dominant_mode: bool = False
         self._curr_affine: np.ndarray | None = None
         self._perspective: bool = False
         self._rotatable: bool = True
@@ -355,14 +382,61 @@ class Controller:
         pivot_neg[3, :3] = -pivot
         return pivot_pos, pivot_neg
 
-    async def _handle_button(self, _event: ButtonEvent):
-        """Reset the client camera to the front view framed to the model extents."""
-        model_extents, front_view = await asyncio.gather(
-            self.remote_read("model.extents"),
-            self.remote_read("views.front"),
-        )
-        await self.remote_write("view.affine", front_view)
-        await self.remote_write("view.extents", [c * 1.2 for c in model_extents])
+    async def _handle_button(self, event: ButtonEvent):
+        """Execute the configured action for a pressed SpaceMouse hardware button."""
+        action = self.config.button_mappings.get(str(event.button_id), "none")
+        if action == "none":
+            return
+        if action == "toggle_rotation_lock":
+            self._rotation_locked = not self._rotation_locked
+            logging.info("Rotation lock %s", "enabled" if self._rotation_locked else "disabled")
+            return
+        if action == "toggle_dominant":
+            self._dominant_mode = not self._dominant_mode
+            logging.info("Dominant-axis mode %s", "enabled" if self._dominant_mode else "disabled")
+            return
+        if action == "fit_front":
+            model_extents, front_view = await asyncio.gather(
+                self.remote_read("model.extents"),
+                self.remote_read("views.front"),
+            )
+            self._tx_id += 1
+            in_tx = await self.remote_write_optional("transaction", self._tx_id)
+            await self.remote_write("view.affine", front_view)
+            await self.remote_write("view.extents", [c * 1.2 for c in model_extents])
+            if in_tx:
+                await self.remote_write_optional("transaction", 0)
+            return
+        if action == "fit":
+            model_extents, perspective, affine_flat, view_extents = await asyncio.gather(
+                self.remote_read("model.extents"),
+                self.remote_read("view.perspective"),
+                self.remote_read("view.affine"),
+                self.remote_read_optional("view.extents", None),
+            )
+            center, model_diag = self._extents_center_and_diag(model_extents)
+            affine = np.asarray(affine_flat, dtype=np.float32).reshape(4, 4)
+            self._tx_id += 1
+            in_tx = await self.remote_write_optional("transaction", self._tx_id)
+            if not perspective and view_extents is not None and len(view_extents) >= 6:
+                half_h = max(model_diag * 0.65, 1e-3)
+                cur_w = abs(view_extents[3] - view_extents[0])
+                cur_h = max(abs(view_extents[4] - view_extents[1]), 1e-4)
+                aspect = cur_w / cur_h
+                half_w = half_h * aspect
+                new_extents = [-half_w, -half_h, view_extents[2], half_w, half_h, view_extents[5]]
+                await self.remote_write("view.extents", new_extents)
+                # Center camera on model center along its current view axis
+                back = affine[2, :3]
+                dist = float(np.dot(affine[3, :3] - center, back))
+                affine[3, :3] = center + back * max(dist, model_diag * 1.5)
+                await self.remote_write("view.affine", affine.reshape(-1).tolist())
+            else:
+                back = affine[2, :3]
+                affine[3, :3] = center + back * (model_diag * 1.8)
+                await self.remote_write("view.affine", affine.reshape(-1).tolist())
+            if in_tx:
+                await self.remote_write_optional("transaction", 0)
 
     async def _raycast_pivot(
         self,
@@ -447,14 +521,17 @@ class Controller:
     async def _step_motion(self, shaped: tuple[float, float, float, float, float, float], dt: float):
         """Integrate camera transform locally and push only the updated view state."""
         assert self._curr_affine is not None
+        if self._dominant_mode:
+            max_idx = max(range(6), key=lambda i: abs(shaped[i]))
+            shaped = tuple(shaped[i] if i == max_idx else 0.0 for i in range(6))  # type: ignore[assignment]
         sx, sy, sz, spitch, syaw, sroll = shaped
         cfg = self.config
 
         curr_affine = self._curr_affine
         R_cam = orthonormalize(curr_affine[:3, :3].T)
 
-        # 1) Rotation around pivot (locked when view.rotatable is False, e.g. 2D sketches)
-        if self._rotatable and (spitch or syaw or sroll):
+        # 1) Rotation around pivot (locked when rotation_locked or view.rotatable is False)
+        if self._rotatable and not self._rotation_locked and (spitch or syaw or sroll):
             rot_scale = cfg.base_rot_deg_per_sec * cfg.sensitivity * cfg.rot_sensitivity * dt
             angles = np.array([spitch, syaw, -sroll], dtype=np.float64) * rot_scale
             R_delta_cam = transform.Rotation.from_euler("xyz", angles, degrees=True).as_matrix()

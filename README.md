@@ -87,6 +87,7 @@ While `spacenav-ws serve` is running, open [https://127.51.68.120:8181](https://
 - **Deadzone** (raw `spacenavd` units out of 350)
 - **Response curve exponent** (higher values give finer control near center with faster top speed at full deflection)
 - **Update rate (FPS)**
+- **Hardware button mappings** (`Fit & Front View`, `Fit View`, `Toggle Rotation Lock`, `Toggle Dominant Axis`, or `Disabled`)
 - **Live response-curve preview** showing the deadzone, scaled output curve, and real-time puck deflection
 
 Changes take effect immediately in active Onshape tabs (no restart or page reload needed) and are automatically saved to `~/.config/spacenav-ws/config.json` (or `$XDG_CONFIG_HOME/spacenav-ws/config.json`, overridable with `SPACENAV_CONFIG_PATH`).

@@ -141,16 +141,32 @@
       font-weight: 500;
     }
 
-    .control input[type="number"] {
-      width: 5.2rem;
+    .control input[type="number"],
+    .control select {
       padding: 0.25rem 0.45rem;
       border: 1px solid var(--border);
       border-radius: 6px;
       background: var(--bg);
       color: var(--text);
       font: inherit;
+    }
+
+    .control input[type="number"] {
+      width: 5.2rem;
       font-variant-numeric: tabular-nums;
       text-align: right;
+    }
+
+    .control select {
+      min-width: 11.5rem;
+    }
+
+    .section-divider {
+      margin: 1.1rem 0 0.85rem;
+      padding-top: 0.9rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.95rem;
+      font-weight: 600;
     }
 
     .control input[type="range"] {
@@ -274,6 +290,30 @@
             <input type="range" id="fps" name="fps" min="20" max="120" step="5">
           </div>
 
+          <div class="section-divider">Hardware Buttons</div>
+
+          <div class="control">
+            <label for="button_0">Left Button (0)</label>
+            <select id="button_0" name="button_0">
+              <option value="fit_front">Fit &amp; Front View</option>
+              <option value="fit">Fit View</option>
+              <option value="toggle_rotation_lock">Toggle Rotation Lock</option>
+              <option value="toggle_dominant">Toggle Dominant Axis</option>
+              <option value="none">Disabled</option>
+            </select>
+          </div>
+
+          <div class="control">
+            <label for="button_1">Right Button (1)</label>
+            <select id="button_1" name="button_1">
+              <option value="fit_front">Fit &amp; Front View</option>
+              <option value="fit">Fit View</option>
+              <option value="toggle_rotation_lock">Toggle Rotation Lock</option>
+              <option value="toggle_dominant">Toggle Dominant Axis</option>
+              <option value="none">Disabled</option>
+            </select>
+          </div>
+
           <div class="actions">
             <button type="button" id="reset-btn">Reset to defaults</button>
             <span id="config-path" class="config-path"></span>
@@ -373,6 +413,9 @@
           updateProgressVar(range);
         }
       }
+      const bm = cfg.button_mappings || {};
+      if (bm["0"] !== undefined) document.getElementById("button_0").value = bm["0"];
+      if (bm["1"] !== undefined) document.getElementById("button_1").value = bm["1"];
       drawCurve();
     }
 
@@ -382,6 +425,10 @@
         const val = Number(document.getElementById(field).value);
         cfg[field] = (field === "deadzone" || field === "fps") ? Math.round(val) : val;
       }
+      cfg.button_mappings = {
+        "0": document.getElementById("button_0").value,
+        "1": document.getElementById("button_1").value,
+      };
       return cfg;
     }
 
@@ -423,6 +470,10 @@
         updateProgressVar(range);
         scheduleSave();
       });
+    }
+
+    for (const btnId of ["button_0", "button_1"]) {
+      document.getElementById(btnId).addEventListener("change", scheduleSave);
     }
 
     document.getElementById("reset-btn").addEventListener("click", async () => {
