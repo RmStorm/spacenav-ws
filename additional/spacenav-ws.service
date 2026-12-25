@@ -1,0 +1,15 @@
+[Unit]
+Description=SpaceNav WebSocket Bridge for browser CAD (spacenav-ws)
+After=network.target
+
+[Service]
+Type=simple
+# Adjust ExecStart to match how you installed spacenav-ws (e.g. uvx, uv tool, or a local checkout).
+# To use locally trusted mkcert certificates, append:
+#   --ssl-certfile %h/.local/share/spacenav-ws/ip.crt --ssl-keyfile %h/.local/share/spacenav-ws/ip.key
+ExecStart=%h/.local/bin/uvx spacenav-ws serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

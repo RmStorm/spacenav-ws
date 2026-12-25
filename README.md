@@ -65,6 +65,20 @@ Install [Tampermonkey](https://addons.mozilla.org/en-US/firefox/addon/tampermonk
 
 4. **Open an Onshape document and test your mouse!**
 
+### Running automatically on login (`systemd --user`)
+
+A sample user service unit is included at [additional/spacenav-ws.service](additional/spacenav-ws.service). To run `spacenav-ws` automatically in the background on Linux:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp additional/spacenav-ws.service ~/.config/systemd/user/spacenav-ws.service
+# Edit ExecStart if needed (e.g. path to uvx/spacenav-ws or --ssl-certfile/--ssl-keyfile)
+systemctl --user daemon-reload
+systemctl --user enable --now spacenav-ws.service
+```
+
+Check logs at any time with `journalctl --user -u spacenav-ws.service -f`.
+
 ## Tuning & Configuration
 
 While `spacenav-ws serve` is running, open [https://127.51.68.120:8181](https://127.51.68.120:8181) to tune sensitivity and response settings live:
