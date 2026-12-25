@@ -237,7 +237,7 @@ class WampSession:
             self.in_flight_rpcs.pop(call.call_id, None)
 
         if rpc["error"] is not None:
-            logging.error('Encountered error "%s" during %s', rpc["error"], call)
+            logging.debug('Encountered error "%s" during %s', rpc["error"], call)
             raise ValueError(rpc["error"])
         return rpc["result"]
 

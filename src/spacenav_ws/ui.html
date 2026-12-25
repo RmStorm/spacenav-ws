@@ -234,26 +234,26 @@
         <form id="config-form">
           <div class="control">
             <label for="sensitivity">Overall Sensitivity</label>
-            <input type="number" id="sensitivity-num" min="0.1" max="3.0" step="0.05" aria-label="Overall Sensitivity value">
-            <input type="range" id="sensitivity" name="sensitivity" min="0.1" max="3.0" step="0.05">
+            <input type="number" id="sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Overall Sensitivity value">
+            <input type="range" id="sensitivity" name="sensitivity" min="0.1" max="6.0" step="0.05">
           </div>
 
           <div class="control">
             <label for="rot_sensitivity">Rotation Sensitivity</label>
-            <input type="number" id="rot_sensitivity-num" min="0.1" max="3.0" step="0.05" aria-label="Rotation Sensitivity value">
-            <input type="range" id="rot_sensitivity" name="rot_sensitivity" min="0.1" max="3.0" step="0.05">
+            <input type="number" id="rot_sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Rotation Sensitivity value">
+            <input type="range" id="rot_sensitivity" name="rot_sensitivity" min="0.1" max="6.0" step="0.05">
           </div>
 
           <div class="control">
             <label for="pan_sensitivity">Pan Sensitivity</label>
-            <input type="number" id="pan_sensitivity-num" min="0.1" max="3.0" step="0.05" aria-label="Pan Sensitivity value">
-            <input type="range" id="pan_sensitivity" name="pan_sensitivity" min="0.1" max="3.0" step="0.05">
+            <input type="number" id="pan_sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Pan Sensitivity value">
+            <input type="range" id="pan_sensitivity" name="pan_sensitivity" min="0.1" max="6.0" step="0.05">
           </div>
 
           <div class="control">
             <label for="zoom_sensitivity">Zoom Sensitivity</label>
-            <input type="number" id="zoom_sensitivity-num" min="0.1" max="3.0" step="0.05" aria-label="Zoom Sensitivity value">
-            <input type="range" id="zoom_sensitivity" name="zoom_sensitivity" min="0.1" max="3.0" step="0.05">
+            <input type="number" id="zoom_sensitivity-num" min="0.1" max="6.0" step="0.05" aria-label="Zoom Sensitivity value">
+            <input type="range" id="zoom_sensitivity" name="zoom_sensitivity" min="0.1" max="6.0" step="0.05">
           </div>
 
           <div class="control">
@@ -293,9 +293,9 @@
           <path id="curve-path" d="" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round"></path>
           <circle id="live-dot" cx="36" cy="154" r="4.5" fill="var(--ok)" opacity="0"></circle>
           <text x="31" y="157" text-anchor="end" font-size="10" fill="var(--muted)">0</text>
-          <text x="31" y="110" text-anchor="end" font-size="10" fill="var(--muted)">1x</text>
-          <text x="31" y="62.5" text-anchor="end" font-size="10" fill="var(--muted)">2x</text>
-          <text x="31" y="15.5" text-anchor="end" font-size="10" fill="var(--muted)">3x</text>
+          <text x="31" y="110" text-anchor="end" font-size="10" fill="var(--muted)">2x</text>
+          <text x="31" y="62.5" text-anchor="end" font-size="10" fill="var(--muted)">4x</text>
+          <text x="31" y="15.5" text-anchor="end" font-size="10" fill="var(--muted)">6x</text>
           <text x="170" y="174" text-anchor="middle" font-size="11" fill="var(--muted)">Puck deflection (0 – 350)</text>
         </svg>
       </section>
@@ -305,7 +305,7 @@
   <script>
     const FIELDS = ["sensitivity", "rot_sensitivity", "pan_sensitivity", "zoom_sensitivity", "deadzone", "exponent", "fps"];
     const MAX_AXIS = 350;
-    const MAX_OUTPUT = 3.0;
+    const MAX_OUTPUT = 6.0;
     const statusEl = document.getElementById("status");
     const pathEl = document.getElementById("config-path");
     const curvePath = document.getElementById("curve-path");

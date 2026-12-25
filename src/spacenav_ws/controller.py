@@ -217,27 +217,33 @@ class Controller:
         return await self.wamp_state_handler.client_rpc(self.controller_uri, "self:read", *args)
 
     async def remote_read_optional(self, prop: str, default: Any = None) -> Any:
-        """Read a client property, caching and returning `default` if the client doesn't support it."""
+        """Read a client property, caching as unsupported only on unknown-property errors."""
         if prop in self._unsupported_props:
             return default
         try:
             return await self.remote_read(prop)
-        except ValueError:
-            self._unsupported_props.add(prop)
-            logging.info("Client does not support read property '%s'; using default %r", prop, default)
+        except ValueError as exc:
+            if "unknown property" in str(exc).lower():
+                self._unsupported_props.add(prop)
+                logging.info("Client does not support read property '%s'; using default %r", prop, default)
+            else:
+                logging.debug("Optional read '%s' failed (%s); using default %r", prop, exc, default)
             return default
 
     async def remote_write_optional(self, prop: str, value: Any) -> bool:
-        """Write a client property, caching and skipping future writes if unsupported."""
+        """Write a client property, caching as unsupported only on unknown-property errors."""
         key = f"write:{prop}"
         if key in self._unsupported_props:
             return False
         try:
             await self.remote_write(prop, value)
             return True
-        except ValueError:
-            self._unsupported_props.add(key)
-            logging.info("Client does not support write property '%s'", prop)
+        except ValueError as exc:
+            if "unknown property" in str(exc).lower():
+                self._unsupported_props.add(key)
+                logging.info("Client does not support write property '%s'", prop)
+            else:
+                logging.debug("Optional write '%s' failed (%s)", prop, exc)
             return False
 
     async def start_mouse_event_stream(self):
@@ -358,6 +364,39 @@ class Controller:
         await self.remote_write("view.affine", front_view)
         await self.remote_write("view.extents", [c * 1.2 for c in model_extents])
 
+    async def _raycast_pivot(
+        self,
+        curr_affine: np.ndarray,
+        view_extents: list[float] | None,
+        model_diag: float,
+    ) -> np.ndarray | None:
+        """Raycast from the camera along its view direction via NavLib hit.* properties."""
+        lookfrom = curr_affine[3, :3].astype(float)
+        forward = -curr_affine[2, :3].astype(float)
+        norm = float(np.linalg.norm(forward))
+        if norm < 1e-6:
+            return None
+        direction = forward / norm
+
+        if view_extents is not None and len(view_extents) >= 6:
+            aperture = max(abs(view_extents[4] - view_extents[1]) * 0.05, 1e-4)
+        else:
+            aperture = max(model_diag * 0.05, 1e-4)
+
+        results = await asyncio.gather(
+            self.remote_write_optional("hit.selectionOnly", False),
+            self.remote_write_optional("hit.lookfrom", lookfrom.tolist()),
+            self.remote_write_optional("hit.direction", direction.tolist()),
+            self.remote_write_optional("hit.aperture", float(aperture)),
+        )
+        if not (results[1] and results[2]):
+            return None
+
+        hit = await self.remote_read_optional("hit.lookat", None)
+        if isinstance(hit, (list, tuple)) and len(hit) >= 3 and all(math.isfinite(float(c)) for c in hit[:3]):
+            return np.asarray(hit[:3], dtype=np.float32)
+        return None
+
     async def _begin_motion(self):
         """Read scene state once at the start of a motion gesture (matching NavLib behavior)."""
         model_extents, perspective, affine_flat, view_extents, rotatable, selection_empty = await asyncio.gather(
@@ -369,13 +408,23 @@ class Controller:
             self.remote_read_optional("selection.empty", True),
         )
 
+        curr_affine = np.asarray(affine_flat, dtype=np.float32).reshape(4, 4)
         pivot, model_diag = self._extents_center_and_diag(model_extents)
-        if not selection_empty:
+        pivot_source = "model"
+
+        hit_pivot = await self._raycast_pivot(curr_affine, view_extents, model_diag)
+        if hit_pivot is not None:
+            pivot = hit_pivot
+            pivot_source = "hit"
+        elif not selection_empty:
             sel_extents = await self.remote_read_optional("selection.extents", None)
             if sel_extents and len(sel_extents) >= 6:
                 pivot, _ = self._extents_center_and_diag(sel_extents)
+                pivot_source = "selection"
 
-        self._curr_affine = np.asarray(affine_flat, dtype=np.float32).reshape(4, 4)
+        logging.debug("Begin motion: pivot=%s (source=%s)", np.round(pivot, 4).tolist(), pivot_source)
+
+        self._curr_affine = curr_affine
         self._perspective = bool(perspective)
         self._rotatable = bool(rotatable)
         self._view_extents = list(view_extents) if view_extents is not None else None
@@ -383,6 +432,8 @@ class Controller:
         self._model_diag = model_diag
         self._in_motion = True
 
+        await self.remote_write_optional("pivot.position", pivot.tolist())
+        await self.remote_write_optional("pivot.visible", True)
         await self.remote_write("motion", True)
 
     async def _end_motion(self):
@@ -390,6 +441,7 @@ class Controller:
         self._in_motion = False
         self._curr_affine = None
         self._view_extents = None
+        await self.remote_write_optional("pivot.visible", False)
         await self.remote_write("motion", False)
 
     async def _step_motion(self, shaped: tuple[float, float, float, float, float, float], dt: float):

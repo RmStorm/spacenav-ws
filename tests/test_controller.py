@@ -262,6 +262,29 @@ def test_non_rotatable_view_locks_rotation_but_allows_pan():
     asyncio.run(run())
 
 
+def test_raycast_hit_pivot_takes_priority_over_model_and_selection():
+    async def run():
+        cam = np.eye(4, dtype=np.float32)
+        cam[3, :3] = [0.0, 0.0, 10.0]
+        sess = MockSession(
+            props={
+                "view.affine": cam.reshape(-1).tolist(),
+                "model.extents": [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+                "selection.empty": False,
+                "selection.extents": [2.0, 4.0, 6.0, 4.0, 6.0, 8.0],
+                "hit.lookat": [0.25, -0.5, 1.25],
+            }
+        )
+        ctrl, _ = _make_controller(sess)
+        await ctrl._begin_motion()
+        assert np.allclose(ctrl._pivot, [0.25, -0.5, 1.25])
+        assert ("hit.lookfrom", [0.0, 0.0, 10.0]) in sess.writes
+        assert ("hit.direction", [0.0, 0.0, -1.0]) in sess.writes
+        assert ("pivot.visible", True) in sess.writes
+
+    asyncio.run(run())
+
+
 def test_selection_pivot_used_when_selection_non_empty():
     async def run():
         sess = MockSession(
