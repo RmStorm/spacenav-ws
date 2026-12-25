@@ -4,16 +4,17 @@ import asyncio
 import logging
 import random
 import string
+from collections.abc import Callable
 from enum import IntEnum
 from types import CoroutineType
-from typing import Any, ClassVar, Dict, NamedTuple, Optional, Type, Callable
+from typing import Any, ClassVar, NamedTuple
 
 from fastapi import WebSocket
 
 
-def _rand_id(len: int) -> str:
-    """Generate a random alphanumeric identifier of length `len`."""
-    return "".join(random.choices(string.ascii_uppercase + string.digits, k=len))
+def _rand_id(length: int) -> str:
+    """Generate a random alphanumeric identifier of length `length`."""
+    return "".join(random.choices(string.ascii_uppercase + string.digits, k=length))
 
 
 class WAMP_MSG_TYPE(IntEnum):
@@ -33,7 +34,7 @@ class WAMP_MSG_TYPE(IntEnum):
 class WampMessage(tuple[Any, ...]):
     """Base class for typed WAMP v1 wire messages with automatic type registration."""
 
-    REGISTRY: Dict[WAMP_MSG_TYPE, Type["WampMessage"]] = {}
+    REGISTRY: dict[WAMP_MSG_TYPE, type["WampMessage"]] = {}
     MSG_TYPE: ClassVar[WAMP_MSG_TYPE]
 
     def __init_subclass__(cls) -> None:
@@ -87,12 +88,12 @@ class CallResult(NamedTuple("CallResultBase", [("call_id", str), ("result", Any)
     MSG_TYPE: ClassVar[WAMP_MSG_TYPE] = WAMP_MSG_TYPE.CALLRESULT
 
 
-class CallError(NamedTuple("CallErrorBase", [("call_id", str), ("error_uri", str), ("desc", str), ("details", Optional[Any])]), WampMessage):
+class CallError(NamedTuple("CallErrorBase", [("call_id", str), ("error_uri", str), ("desc", str), ("details", Any | None)]), WampMessage):
     """WAMP CALLERROR message reporting an RPC failure."""
 
     MSG_TYPE: ClassVar[WAMP_MSG_TYPE] = WAMP_MSG_TYPE.CALLERROR
 
-    def __new__(cls, call_id: str, error_uri: str, desc: str, details: Optional[Any] = None):
+    def __new__(cls, call_id: str, error_uri: str, desc: str, details: Any | None = None):
         """Construct a CallError message with optional error details."""
         return super().__new__(cls, call_id, error_uri, desc, details)
 
@@ -197,19 +198,23 @@ class WampProtocol:
         logging.warning("No callerror handler for msg: %s", msg)
 
     def resolve(self, uri: str) -> str:
-        """Resolve any registered prefixes in the uri"""
+        """Resolve a CURIE-prefixed URI using registered prefixes, leaving full URIs intact."""
+        if ":" not in uri:
+            return uri
         prefix, res = uri.split(":", 1)
-        return self.prefixes.get(prefix, "") + res
+        if prefix in self.prefixes:
+            return self.prefixes[prefix] + res
+        return uri
 
 
 class WampSession:
-    """I'm honestly not even sure I should be keeping track of those rpcs? Maybe this whole stateHandler on top the WampProtocol is useless?"""
+    """Manage a WAMP v1 WebSocket session and track in-flight client RPC calls."""
 
     def __init__(self, websocket: WebSocket):
         """Initialize a WAMP session and wire CallResult/CallError callbacks for RPC tracking."""
         self.wamp = WampProtocol(websocket)
 
-        self.in_flight_rpcs: dict[str, dict] = {}
+        self.in_flight_rpcs: dict[str, dict[str, Any]] = {}
 
         self.wamp.handle_callresult = self.handle_callresult
         self.wamp.handle_callerror = self.handle_callerror
@@ -218,20 +223,18 @@ class WampSession:
         """Continuously receive incoming WAMP messages and dispatch each in a background task."""
         while True:
             msg = await self.wamp.next_message()
-            # They're all like.. interleaved.. have to create one task per message with the current approach.. Not very nice because it means errors don't bubble up
             asyncio.create_task(self.wamp.run_message_handler(msg))
 
     async def client_rpc(self, controller_uri: str, method: str, *args: Any):
-        """This function lives for the duration of the rpc. It registers the inflight request and waits for either handle_callresult or handle_callerror to finalize the rpc.."""
+        """Send an RPC wrapped in a WAMP EVENT to the client and await its CallResult or CallError."""
         call = Call.create(method, "", *args)
-        # Launch RPC in background as task. I guess? This is pretty unclear to me? Why are the calls wrapped in Events? Because of the Subscription?
-        await self.wamp.send_message(Event(controller_uri, call.serialize_with_msg_id()))
-
-        rpc = {"gate": asyncio.Event(), "result": None, "error": None}
-
+        rpc: dict[str, Any] = {"gate": asyncio.Event(), "result": None, "error": None}
         self.in_flight_rpcs[call.call_id] = rpc
-        await rpc["gate"].wait()
-        del self.in_flight_rpcs[call.call_id]
+        try:
+            await self.wamp.send_message(Event(controller_uri, call.serialize_with_msg_id()))
+            await rpc["gate"].wait()
+        finally:
+            self.in_flight_rpcs.pop(call.call_id, None)
 
         if rpc["error"] is not None:
             logging.error('Encountered error "%s" during %s', rpc["error"], call)
@@ -240,12 +243,18 @@ class WampSession:
 
     async def handle_callresult(self, msg: CallResult):
         """Resolve an in-flight RPC future with the returned result payload."""
-        rpc = self.in_flight_rpcs[msg.call_id]
+        rpc = self.in_flight_rpcs.get(msg.call_id)
+        if rpc is None:
+            logging.warning("Received CallResult for unknown call_id: %s", msg.call_id)
+            return
         rpc["result"] = msg.result
         rpc["gate"].set()
 
     async def handle_callerror(self, msg: CallError):
         """Reject an in-flight RPC future with the returned error URI and description."""
-        rpc = self.in_flight_rpcs[msg.call_id]
+        rpc = self.in_flight_rpcs.get(msg.call_id)
+        if rpc is None:
+            logging.warning("Received CallError for unknown call_id: %s", msg.call_id)
+            return
         rpc["error"] = (msg.error_uri, msg.desc)
         rpc["gate"].set()
